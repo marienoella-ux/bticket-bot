@@ -677,7 +677,16 @@ async function verifierPaiementsPawapayEnAttente() {
   for (const paiement of (enAttente || [])) {
     const statutReel = await traiterDepotFinalise(paiement.deposit_id);
 
-    if (statutReel === 'PROCESSING' || statutReel === 'IN_RECONCILIATION') continue; // pawaPay traite encore, ne pas expirer
+    if (statutReel === 'PROCESSING' || statutReel === 'IN_RECONCILIATION' || statutReel === 'ACCEPTED') continue; // pawaPay traite encore, ne pas expirer
+
+    if (statutReel === 'COMPLETED') {
+      const { data: paiementActuel } = await supabase
+        .from('recharge_payments')
+        .select('status')
+        .eq('deposit_id', paiement.deposit_id)
+        .single();
+      if (paiementActuel && paiementActuel.status === 'pending') continue; // crédit échoué techniquement (credit_recharge en erreur), on retentera au tick suivant
+    }
 
     const tropVieux = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_EXPIRE_AFTER_MS;
     if (!tropVieux) continue;
