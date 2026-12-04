@@ -615,30 +615,23 @@ async function traiterDepotFinalise(depositId) {
     .eq('deposit_id', depositId)
     .single();
 
-  if (!paiement || paiement.status !== 'pending') return; // déjà traité ou inconnu — idempotence
+  if (!paiement || paiement.status === 'completed' || paiement.status === 'failed') return null; // déjà traité ou inconnu — idempotence
 
   const verif = await verifierStatutDepotPawaPay(depositId);
-  if (!verif || verif.status !== 'FOUND' || !verif.data) return; // pas d'info fiable, on retentera plus tard
+  if (!verif || verif.status !== 'FOUND' || !verif.data) return null; // pas d'info fiable, on retentera plus tard
 
   const statutReel = verif.data.status;
 
   if (statutReel === 'COMPLETED') {
-    // Mise à jour conditionnelle sur status='pending' : si une autre exécution a déjà crédité, 0 ligne affectée.
-    const { data: maj } = await supabase
-      .from('recharge_payments')
-      .update({ status: 'completed', credited_at: new Date().toISOString() })
-      .eq('deposit_id', depositId)
-      .eq('status', 'pending')
-      .select();
+    const { data: nouveauSolde, error } = await supabase.rpc('credit_recharge', { p_deposit_id: depositId });
 
-    if (!maj || maj.length === 0) return; // déjà crédité par un autre appel concurrent
+    if (error) {
+      console.error("❌ Erreur credit_recharge pour depositId", depositId, ":", error);
+      return statutReel;
+    }
+    if (nouveauSolde === null) return statutReel; // déjà crédité par un autre appel concurrent
 
     const { data: vendeur } = await supabase.from('users').select('*').eq('phone_number', paiement.phone_number).single();
-    if (!vendeur) return;
-
-    const nouveauSolde = (vendeur.receipt_quota || 0) + paiement.pack_credits;
-    await supabase.from('users').update({ receipt_quota: nouveauSolde }).eq('phone_number', paiement.phone_number);
-
     await envoyerTexte(
       paiement.phone_number,
       t(vendeur, 'recharge_success').replace('{quota}', paiement.pack_credits).replace('{total}', nouveauSolde),
@@ -652,7 +645,7 @@ async function traiterDepotFinalise(depositId) {
       .eq('status', 'pending')
       .select();
 
-    if (!maj || maj.length === 0) return;
+    if (!maj || maj.length === 0) return statutReel;
 
     await envoyerTexte(
       paiement.phone_number,
@@ -661,6 +654,8 @@ async function traiterDepotFinalise(depositId) {
     );
   }
   // PROCESSING / ACCEPTED / IN_RECONCILIATION : pas encore de statut final, on laisse pending.
+
+  return statutReel;
 }
 
 // Filet de sécurité : pour les paiements pending dont le callback n'est jamais arrivé, revérifie le statut.
@@ -678,7 +673,9 @@ async function verifierPaiementsPawapayEnAttente() {
   if (!enAttente || enAttente.length === 0) return;
 
   for (const paiement of enAttente) {
-    await traiterDepotFinalise(paiement.deposit_id);
+    const statutReel = await traiterDepotFinalise(paiement.deposit_id);
+
+    if (statutReel === 'PROCESSING' || statutReel === 'IN_RECONCILIATION') continue; // pawaPay traite encore, ne pas expirer
 
     const tropVieux = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_EXPIRE_AFTER_MS;
     if (!tropVieux) continue;
@@ -693,7 +690,7 @@ async function verifierPaiementsPawapayEnAttente() {
     if (maj && maj.length > 0) {
       await envoyerTexte(
         paiement.phone_number,
-        "Le paiement n'a pas été confirmé à temps. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
+        "On n'a pas reçu de confirmation de ton paiement. Si ton compte a été débité, ton solde sera crédité dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.",
         WHATSAPP_PHONE_NUMBER_ID
       );
     }
