@@ -638,20 +638,24 @@ async function traiterDepotFinalise(depositId) {
       WHATSAPP_PHONE_NUMBER_ID
     );
   } else if (statutReel === 'FAILED') {
+    const statutOrigine = paiement.status;
     const { data: maj } = await supabase
       .from('recharge_payments')
       .update({ status: 'failed' })
       .eq('deposit_id', depositId)
-      .eq('status', 'pending')
+      .in('status', ['pending', 'expired'])
       .select();
 
     if (!maj || maj.length === 0) return statutReel;
 
-    await envoyerTexte(
-      paiement.phone_number,
-      "Le paiement n'a pas abouti. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
-      WHATSAPP_PHONE_NUMBER_ID
-    );
+    if (statutOrigine === 'pending') {
+      await envoyerTexte(
+        paiement.phone_number,
+        "Le paiement n'a pas abouti. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
+        WHATSAPP_PHONE_NUMBER_ID
+      );
+    }
+    // statutOrigine === 'expired' : passage silencieux à 'failed', le vendeur a déjà été prévenu à l'expiration.
   }
   // PROCESSING / ACCEPTED / IN_RECONCILIATION : pas encore de statut final, on laisse pending.
 
@@ -670,9 +674,7 @@ async function verifierPaiementsPawapayEnAttente() {
     .eq('status', 'pending')
     .lt('created_at', seuilRecheck);
 
-  if (!enAttente || enAttente.length === 0) return;
-
-  for (const paiement of enAttente) {
+  for (const paiement of (enAttente || [])) {
     const statutReel = await traiterDepotFinalise(paiement.deposit_id);
 
     if (statutReel === 'PROCESSING' || statutReel === 'IN_RECONCILIATION') continue; // pawaPay traite encore, ne pas expirer
@@ -694,6 +696,20 @@ async function verifierPaiementsPawapayEnAttente() {
         WHATSAPP_PHONE_NUMBER_ID
       );
     }
+  }
+
+  // Paiements déjà 'expired' chez nous mais encore assez récents : on les revérifie en silence
+  // (uniquement COMPLETED -> crédit, ou FAILED -> passage silencieux), sans jamais rejouer
+  // la logique ou le message d'expiration. Au-delà de 48h, on ne les relit plus.
+  const seuilExpiredMax = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+  const { data: expiresRecents } = await supabase
+    .from('recharge_payments')
+    .select('*')
+    .eq('status', 'expired')
+    .gt('created_at', seuilExpiredMax);
+
+  for (const paiement of (expiresRecents || [])) {
+    await traiterDepotFinalise(paiement.deposit_id);
   }
 }
 
