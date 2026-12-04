@@ -12,6 +12,19 @@ const REFERRAL_BONUS_PARRAIN = 10;
 const REFERRAL_BONUS_FILLEUL = 5;
 const BOT_WHATSAPP_NUMBER = "237678107193"; // format E.164 sans le +
 
+// Packs de recharge pawaPay — crédits fixes par pack (TARIF_REF_FCFA reste utilisé par le flux manuel existant)
+const PAWAPAY_PACKS = [
+  { credits: 20, amount: 800 },
+  { credits: 60, amount: 2100 },
+  { credits: 150, amount: 4500 },
+  { credits: 500, amount: 12500 }
+];
+const PAWAPAY_PROVIDERS = { MTN: 'MTN_MOMO_CMR', ORANGE: 'ORANGE_CMR' };
+const PAWAPAY_CURRENCY = 'XAF';
+// Délai avant la première vérification de statut si aucun callback n'est arrivé, et délai au-delà duquel on abandonne (expired)
+const PAWAPAY_RECHECK_AFTER_MS = 5 * 60 * 1000;
+const PAWAPAY_EXPIRE_AFTER_MS = 20 * 60 * 1000;
+
 const app = express();
 
 // Interception du body brut (raw) pour la vérification HMAC de Meta
@@ -24,11 +37,16 @@ app.use(express.json({
 // --- VARIABLES D'ENVIRONNEMENT ---
 const PORT = process.env.PORT || 3000;
 const META_ACCESS_TOKEN = process.env.META_ACCESS_TOKEN;
+const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID; // nécessaire pour envoyer un message hors d'une réponse à un webhook entrant (callback pawaPay, filet de sécurité)
 const WEBHOOK_VERIFY_TOKEN = process.env.WEBHOOK_VERIFY_TOKEN;
 const APP_SECRET = process.env.APP_SECRET;
 const ADMIN_PHONE = process.env.ADMIN_PHONE ? process.env.ADMIN_PHONE.replace(/[^0-9]/g, '') : '';
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
+const PAWAPAY_API_TOKEN = process.env.PAWAPAY_API_TOKEN;
+const PAWAPAY_BASE_URL = process.env.PAWAPAY_BASE_URL;
+const PAWAPAY_ENABLED = process.env.PAWAPAY_ENABLED === 'true';
+const PAWAPAY_CALLBACK_SECRET = process.env.PAWAPAY_CALLBACK_SECRET;
 
 // --- INITIALISATION SUPABASE ---
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -524,6 +542,164 @@ async function traiterSelectionGroupee(phone, user, text, existingItems) {
 
   return { items, invalidLines };
 }
+
+// ==========================================
+// PAWAPAY — RECHARGE AUTOMATIQUE PAR MOBILE MONEY
+// ==========================================
+
+// Prédit l'opérateur (MTN/Orange) à partir d'un numéro, via POST /v2/predict-provider.
+// Doc : https://docs.pawapay.io/v2/api-reference/toolkit/predict-provider
+// Ne bloque jamais le flux : renvoie null si l'appel échoue ou si le fournisseur n'est pas un des deux attendus.
+async function predireOperateurPawaPay(phoneNumber) {
+  try {
+    const res = await axios.post(
+      `${PAWAPAY_BASE_URL}/v2/predict-provider`,
+      { phoneNumber },
+      { headers: { Authorization: `Bearer ${PAWAPAY_API_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+    const provider = res.data && res.data.provider;
+    if (provider === PAWAPAY_PROVIDERS.MTN) return 'MTN';
+    if (provider === PAWAPAY_PROVIDERS.ORANGE) return 'ORANGE';
+    return null;
+  } catch (err) {
+    console.error("Erreur predireOperateurPawaPay:", err.response ? err.response.data : err.message);
+    return null;
+  }
+}
+
+// Initie un dépôt pawaPay. depositId doit être un UUIDv4 déjà stocké en base avant cet appel (idempotence).
+// Doc : https://docs.pawapay.io/v2/api-reference/deposits/initiate-deposit
+async function initierDepotPawaPay(depositId, amount, payerPhone, providerCode) {
+  try {
+    const res = await axios.post(
+      `${PAWAPAY_BASE_URL}/v2/deposits`,
+      {
+        depositId,
+        amount: String(amount),
+        currency: PAWAPAY_CURRENCY,
+        payer: { type: 'MMO', accountDetails: { phoneNumber: payerPhone, provider: providerCode } },
+        customerMessage: 'Recharge BTicket'
+      },
+      { headers: { Authorization: `Bearer ${PAWAPAY_API_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+    return res.data;
+  } catch (err) {
+    // Un statut HTTP 500 / UNKNOWN_ERROR ne veut pas dire que le dépôt a échoué : il faut revérifier son statut.
+    // Doc : https://docs.pawapay.io/v2/docs/deposits#6-handling-http-500-with-failurecode-unknown_error
+    console.error("Erreur initierDepotPawaPay:", err.response ? err.response.data : err.message);
+    return err.response ? err.response.data : null;
+  }
+}
+
+// Revérifie le statut réel d'un dépôt auprès de pawaPay — jamais de confiance aveugle dans un callback.
+// Doc : https://docs.pawapay.io/v2/api-reference/deposits/check-deposit-status
+async function verifierStatutDepotPawaPay(depositId) {
+  try {
+    const res = await axios.get(
+      `${PAWAPAY_BASE_URL}/v2/deposits/${depositId}`,
+      { headers: { Authorization: `Bearer ${PAWAPAY_API_TOKEN}` } }
+    );
+    return res.data; // { status: 'FOUND'|'NOT_FOUND', data?: { status: 'COMPLETED'|'FAILED'|... , ... } }
+  } catch (err) {
+    console.error("Erreur verifierStatutDepotPawaPay:", err.response ? err.response.data : err.message);
+    return null;
+  }
+}
+
+// Revérifie le statut d'un paiement en attente auprès de pawaPay, puis crédite UNE SEULE FOIS si confirmé.
+// Appelée à la fois par le callback /pawapay/callback/deposits/:secret et par le filet de sécurité périodique.
+async function traiterDepotFinalise(depositId) {
+  const { data: paiement } = await supabase
+    .from('recharge_payments')
+    .select('*')
+    .eq('deposit_id', depositId)
+    .single();
+
+  if (!paiement || paiement.status !== 'pending') return; // déjà traité ou inconnu — idempotence
+
+  const verif = await verifierStatutDepotPawaPay(depositId);
+  if (!verif || verif.status !== 'FOUND' || !verif.data) return; // pas d'info fiable, on retentera plus tard
+
+  const statutReel = verif.data.status;
+
+  if (statutReel === 'COMPLETED') {
+    // Mise à jour conditionnelle sur status='pending' : si une autre exécution a déjà crédité, 0 ligne affectée.
+    const { data: maj } = await supabase
+      .from('recharge_payments')
+      .update({ status: 'completed', credited_at: new Date().toISOString() })
+      .eq('deposit_id', depositId)
+      .eq('status', 'pending')
+      .select();
+
+    if (!maj || maj.length === 0) return; // déjà crédité par un autre appel concurrent
+
+    const { data: vendeur } = await supabase.from('users').select('*').eq('phone_number', paiement.phone_number).single();
+    if (!vendeur) return;
+
+    const nouveauSolde = (vendeur.receipt_quota || 0) + paiement.pack_credits;
+    await supabase.from('users').update({ receipt_quota: nouveauSolde }).eq('phone_number', paiement.phone_number);
+
+    await envoyerTexte(
+      paiement.phone_number,
+      t(vendeur, 'recharge_success').replace('{quota}', paiement.pack_credits).replace('{total}', nouveauSolde),
+      WHATSAPP_PHONE_NUMBER_ID
+    );
+  } else if (statutReel === 'FAILED') {
+    const { data: maj } = await supabase
+      .from('recharge_payments')
+      .update({ status: 'failed' })
+      .eq('deposit_id', depositId)
+      .eq('status', 'pending')
+      .select();
+
+    if (!maj || maj.length === 0) return;
+
+    await envoyerTexte(
+      paiement.phone_number,
+      "Le paiement n'a pas abouti. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
+      WHATSAPP_PHONE_NUMBER_ID
+    );
+  }
+  // PROCESSING / ACCEPTED / IN_RECONCILIATION : pas encore de statut final, on laisse pending.
+}
+
+// Filet de sécurité : pour les paiements pending dont le callback n'est jamais arrivé, revérifie le statut.
+// Au-delà de PAWAPAY_EXPIRE_AFTER_MS sans statut final, abandonne proprement (expired) et prévient le vendeur.
+async function verifierPaiementsPawapayEnAttente() {
+  if (!PAWAPAY_ENABLED) return;
+
+  const seuilRecheck = new Date(Date.now() - PAWAPAY_RECHECK_AFTER_MS).toISOString();
+  const { data: enAttente } = await supabase
+    .from('recharge_payments')
+    .select('*')
+    .eq('status', 'pending')
+    .lt('created_at', seuilRecheck);
+
+  if (!enAttente || enAttente.length === 0) return;
+
+  for (const paiement of enAttente) {
+    await traiterDepotFinalise(paiement.deposit_id);
+
+    const tropVieux = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_EXPIRE_AFTER_MS;
+    if (!tropVieux) continue;
+
+    const { data: maj } = await supabase
+      .from('recharge_payments')
+      .update({ status: 'expired' })
+      .eq('deposit_id', paiement.deposit_id)
+      .eq('status', 'pending')
+      .select();
+
+    if (maj && maj.length > 0) {
+      await envoyerTexte(
+        paiement.phone_number,
+        "Le paiement n'a pas été confirmé à temps. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
+        WHATSAPP_PHONE_NUMBER_ID
+      );
+    }
+  }
+}
+
 // LA LISTE EN ATTENTE
 async function envoyerListeAttente(phone, phoneId) {
   const { data: pendingUsers } = await supabase.from('users').select('*').eq('is_approved', false).limit(5);
@@ -1350,6 +1526,78 @@ if (interactiveId.startsWith('prod_')) {
     );
   }
 }
+
+if (interactiveId.startsWith('pawapay_pack_') && PAWAPAY_ENABLED) {
+  const credits = parseInt(interactiveId.replace('pawapay_pack_', ''), 10);
+  const pack = PAWAPAY_PACKS.find(p => p.credits === credits);
+  if (pack) {
+    const predicted = await predireOperateurPawaPay(user.phone_number);
+    await supabase.from('conversations').upsert({
+      phone_number: phone,
+      step: 'PAWAPAY_CHOOSE_NETWORK',
+      data: { pack }
+    });
+
+    const boutonMtn = { type: 'reply', reply: { id: 'pawapay_mtn', title: 'MTN Mobile Money' } };
+    const boutonOrange = { type: 'reply', reply: { id: 'pawapay_orange', title: 'Orange Money' } };
+    const boutons = predicted === 'ORANGE' ? [boutonOrange, boutonMtn] : [boutonMtn, boutonOrange];
+
+    try {
+      await axios.post(
+        `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+        {
+          messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+          type: 'interactive',
+          interactive: {
+            type: 'button',
+            body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nTu paies avec quel réseau ?` },
+            action: { buttons: boutons }
+          }
+        },
+        { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+      );
+    } catch (err) {
+      console.error("Erreur choix réseau pawaPay:", err.response ? err.response.data : err.message);
+    }
+    return;
+  }
+}
+
+if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && PAWAPAY_ENABLED) {
+  if (conv && conv.step === 'PAWAPAY_CHOOSE_NETWORK' && conv.data && conv.data.pack) {
+    const pack = conv.data.pack;
+    const providerCode = interactiveId === 'pawapay_mtn' ? PAWAPAY_PROVIDERS.MTN : PAWAPAY_PROVIDERS.ORANGE;
+    const depositId = crypto.randomUUID();
+    const payerPhone = user.phone_number; // numéro payeur par défaut = numéro WhatsApp du vendeur
+
+    await supabase.from('recharge_payments').insert({
+      deposit_id: depositId,
+      phone_number: user.phone_number,
+      payer_phone: payerPhone,
+      pack_credits: pack.credits,
+      amount: pack.amount,
+      currency: PAWAPAY_CURRENCY,
+      provider: providerCode,
+      status: 'pending'
+    });
+    await supabase.from('conversations').delete().eq('phone_number', phone);
+
+    const reponse = await initierDepotPawaPay(depositId, pack.amount, payerPhone, providerCode);
+
+    if (reponse && reponse.status === 'REJECTED') {
+      await supabase.from('recharge_payments').update({ status: 'failed' }).eq('deposit_id', depositId);
+      return await envoyerTexte(phone,
+        "Le paiement n'a pas pu être lancé. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
+        phoneId);
+    }
+
+    // ACCEPTED, ou statut incertain (ex: HTTP 500/UNKNOWN_ERROR) : on ne suppose jamais un échec ici,
+    // le callback ou le filet de sécurité revérifieront auprès de pawaPay.
+    return await envoyerTexte(phone,
+      "💳 Vérifie ton téléphone et confirme avec ton code secret.",
+      phoneId);
+  }
+}
   }
 
   // --------------------------------------
@@ -1368,6 +1616,39 @@ if (interactiveId.startsWith('prod_')) {
 }
   // ⬇️ ENCORE NOUVEAU : déclencheur de demande de recharge
   if (text && text.toLowerCase().trim() === 'recharge') {
+    if (PAWAPAY_ENABLED) {
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      try {
+        await axios.post(
+          `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+          {
+            messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+            type: 'interactive',
+            interactive: {
+              type: 'list',
+              header: { type: 'text', text: 'RECHARGE B-TICKET' },
+              body: { text: 'Choisis ton pack de reçus :' },
+              action: {
+                button: 'Voir les packs',
+                sections: [{
+                  title: 'Packs disponibles',
+                  rows: PAWAPAY_PACKS.map(p => ({
+                    id: `pawapay_pack_${p.credits}`,
+                    title: `${p.credits} reçus`,
+                    description: `${p.amount.toLocaleString('fr-FR')} FCFA`
+                  }))
+                }]
+              }
+            }
+          },
+          { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+        );
+      } catch (err) {
+        console.error("Erreur liste packs pawaPay:", err.response ? err.response.data : err.message);
+      }
+      return;
+    }
+
     await envoyerTexte(phone,
       `💳 *Recharger ton compte*\n\n` +
       `1️⃣ Paie au code marchand Orange Money : *[ton code]*\n` +
@@ -1609,6 +1890,56 @@ app.post('/webhook', verifierSignatureMeta, (req, res) => {
     res.sendStatus(404);
   }
 });
+
+// ==========================================
+// ROUTES CALLBACK PAWAPAY
+// ==========================================
+// Aucune de ces routes ne passe par verifierSignatureMeta (propre à Meta) — l'authentification
+// se fait uniquement en comparant :secret à PAWAPAY_CALLBACK_SECRET.
+
+// POST : callback de dépôt — seul callback qui revérifie le statut et crédite (idempotent)
+app.post('/pawapay/callback/deposits/:secret', (req, res) => {
+  if (!PAWAPAY_CALLBACK_SECRET || req.params.secret !== PAWAPAY_CALLBACK_SECRET) {
+    return res.sendStatus(404);
+  }
+  res.sendStatus(200);
+
+  const depositId = req.body && req.body.depositId;
+  if (!depositId) {
+    console.error("Callback dépôt pawaPay reçu sans depositId:", req.body);
+    return;
+  }
+  traiterDepotFinalise(depositId).catch(err => {
+    console.error("❌ Erreur traitement callback dépôt pawaPay:", err);
+  });
+});
+
+// POST : callback de checkout — journalisé uniquement, ne crédite rien (le flux de recharge n'utilise pas les Checkouts pawaPay)
+app.post('/pawapay/callback/checkouts/:secret', (req, res) => {
+  if (!PAWAPAY_CALLBACK_SECRET || req.params.secret !== PAWAPAY_CALLBACK_SECRET) {
+    return res.sendStatus(404);
+  }
+  console.log("Callback checkout pawaPay reçu (journalisation uniquement):", JSON.stringify(req.body));
+  res.sendStatus(200);
+});
+
+// POST : callback de remboursement — journalisé uniquement, ne crédite rien
+app.post('/pawapay/callback/refunds/:secret', (req, res) => {
+  if (!PAWAPAY_CALLBACK_SECRET || req.params.secret !== PAWAPAY_CALLBACK_SECRET) {
+    return res.sendStatus(404);
+  }
+  console.log("Callback refund pawaPay reçu (journalisation uniquement):", JSON.stringify(req.body));
+  res.sendStatus(200);
+});
+
+// Filet de sécurité : si aucun callback n'arrive, revérifie périodiquement les paiements pawaPay en attente
+if (PAWAPAY_ENABLED) {
+  setInterval(() => {
+    verifierPaiementsPawapayEnAttente().catch(err => {
+      console.error("❌ Erreur filet de sécurité pawaPay:", err);
+    });
+  }, 2 * 60 * 1000);
+}
 
 // START SERVER
 app.listen(PORT, () => {
