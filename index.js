@@ -547,10 +547,22 @@ async function traiterSelectionGroupee(phone, user, text, existingItems) {
 // PAWAPAY — RECHARGE AUTOMATIQUE PAR MOBILE MONEY
 // ==========================================
 
+// Masque un numéro pour les logs : ne garde que les 3 derniers chiffres.
+function masquerNumeroPawaPay(numero) {
+  if (!numero) return numero;
+  const str = String(numero);
+  return str.length <= 3 ? str : '*'.repeat(str.length - 3) + str.slice(-3);
+}
+
 // Prédit l'opérateur (MTN/Orange) à partir d'un numéro, via POST /v2/predict-provider.
 // Doc : https://docs.pawapay.io/v2/api-reference/toolkit/predict-provider
 // Ne bloque jamais le flux : renvoie null si l'appel échoue ou si le fournisseur n'est pas un des deux attendus.
 async function predireOperateurPawaPay(phoneNumber) {
+  console.log("[pawapay] predireOperateurPawaPay — variables:", {
+    PAWAPAY_API_TOKEN: !!PAWAPAY_API_TOKEN,
+    PAWAPAY_BASE_URL: !!PAWAPAY_BASE_URL
+  });
+  console.log("[pawapay] predireOperateurPawaPay — numéro:", masquerNumeroPawaPay(phoneNumber));
   try {
     const res = await axios.post(
       `${PAWAPAY_BASE_URL}/v2/predict-provider`,
@@ -558,11 +570,15 @@ async function predireOperateurPawaPay(phoneNumber) {
       { headers: { Authorization: `Bearer ${PAWAPAY_API_TOKEN}`, 'Content-Type': 'application/json' } }
     );
     const provider = res.data && res.data.provider;
+    console.log("[pawapay] predireOperateurPawaPay — réponse pawaPay:", res.status, JSON.stringify(res.data));
     if (provider === PAWAPAY_PROVIDERS.MTN) return 'MTN';
     if (provider === PAWAPAY_PROVIDERS.ORANGE) return 'ORANGE';
     return null;
   } catch (err) {
-    console.error("Erreur predireOperateurPawaPay:", err.response ? err.response.data : err.message);
+    console.error("[pawapay] predireOperateurPawaPay — erreur:", err.message, err.stack);
+    if (err.response) {
+      console.error("[pawapay] predireOperateurPawaPay — réponse HTTP:", err.response.status, JSON.stringify(err.response.data));
+    }
     return null;
   }
 }
@@ -570,6 +586,17 @@ async function predireOperateurPawaPay(phoneNumber) {
 // Initie un dépôt pawaPay. depositId doit être un UUIDv4 déjà stocké en base avant cet appel (idempotence).
 // Doc : https://docs.pawapay.io/v2/api-reference/deposits/initiate-deposit
 async function initierDepotPawaPay(depositId, amount, payerPhone, providerCode) {
+  console.log("[pawapay] initierDepotPawaPay — variables:", {
+    PAWAPAY_API_TOKEN: !!PAWAPAY_API_TOKEN,
+    PAWAPAY_BASE_URL: !!PAWAPAY_BASE_URL
+  });
+  console.log("[pawapay] initierDepotPawaPay — paramètres:", {
+    depositId,
+    providerCode,
+    numeroMasque: masquerNumeroPawaPay(payerPhone),
+    montant: amount,
+    devise: PAWAPAY_CURRENCY
+  });
   try {
     const res = await axios.post(
       `${PAWAPAY_BASE_URL}/v2/deposits`,
@@ -582,11 +609,15 @@ async function initierDepotPawaPay(depositId, amount, payerPhone, providerCode) 
       },
       { headers: { Authorization: `Bearer ${PAWAPAY_API_TOKEN}`, 'Content-Type': 'application/json' } }
     );
+    console.log("[pawapay] initierDepotPawaPay — réponse pawaPay:", res.status, JSON.stringify(res.data));
     return res.data;
   } catch (err) {
     // Un statut HTTP 500 / UNKNOWN_ERROR ne veut pas dire que le dépôt a échoué : il faut revérifier son statut.
     // Doc : https://docs.pawapay.io/v2/docs/deposits#6-handling-http-500-with-failurecode-unknown_error
-    console.error("Erreur initierDepotPawaPay:", err.response ? err.response.data : err.message);
+    console.error("[pawapay] initierDepotPawaPay — erreur:", err.message, err.stack);
+    if (err.response) {
+      console.error("[pawapay] initierDepotPawaPay — réponse HTTP:", err.response.status, JSON.stringify(err.response.data));
+    }
     return err.response ? err.response.data : null;
   }
 }
@@ -594,14 +625,23 @@ async function initierDepotPawaPay(depositId, amount, payerPhone, providerCode) 
 // Revérifie le statut réel d'un dépôt auprès de pawaPay — jamais de confiance aveugle dans un callback.
 // Doc : https://docs.pawapay.io/v2/api-reference/deposits/check-deposit-status
 async function verifierStatutDepotPawaPay(depositId) {
+  console.log("[pawapay] verifierStatutDepotPawaPay — variables:", {
+    PAWAPAY_API_TOKEN: !!PAWAPAY_API_TOKEN,
+    PAWAPAY_BASE_URL: !!PAWAPAY_BASE_URL
+  });
+  console.log("[pawapay] verifierStatutDepotPawaPay — depositId:", depositId);
   try {
     const res = await axios.get(
       `${PAWAPAY_BASE_URL}/v2/deposits/${depositId}`,
       { headers: { Authorization: `Bearer ${PAWAPAY_API_TOKEN}` } }
     );
+    console.log("[pawapay] verifierStatutDepotPawaPay — réponse pawaPay:", res.status, JSON.stringify(res.data));
     return res.data; // { status: 'FOUND'|'NOT_FOUND', data?: { status: 'COMPLETED'|'FAILED'|... , ... } }
   } catch (err) {
-    console.error("Erreur verifierStatutDepotPawaPay:", err.response ? err.response.data : err.message);
+    console.error("[pawapay] verifierStatutDepotPawaPay — erreur:", err.message, err.stack);
+    if (err.response) {
+      console.error("[pawapay] verifierStatutDepotPawaPay — réponse HTTP:", err.response.status, JSON.stringify(err.response.data));
+    }
     return null;
   }
 }
@@ -1607,6 +1647,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     const reponse = await initierDepotPawaPay(depositId, pack.amount, payerPhone, providerCode);
 
     if (reponse && reponse.status === 'REJECTED') {
+      console.error("[pawapay] dépôt rejeté — raison exacte:", JSON.stringify(reponse.failureReason || reponse));
       await supabase.from('recharge_payments').update({ status: 'failed' }).eq('deposit_id', depositId);
       return await envoyerTexte(phone,
         "Le paiement n'a pas pu être lancé. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
