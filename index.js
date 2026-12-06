@@ -554,6 +554,22 @@ function masquerNumeroPawaPay(numero) {
   return str.length <= 3 ? str : '*'.repeat(str.length - 3) + str.slice(-3);
 }
 
+// Normalise un numéro payeur saisi librement (espaces, tirets, points, parenthèses, "+", préfixe 00237/237)
+// vers le format attendu par pawaPay : "237" + 9 chiffres commençant par 6. Renvoie null si invalide.
+function normaliserNumeroPaiementPawaPay(saisie) {
+  if (!saisie) return null;
+  let chiffres = String(saisie).replace(/[\s\-.()+]/g, '');
+  if (chiffres.startsWith('00237')) {
+    chiffres = chiffres.slice(5);
+  } else if (chiffres.startsWith('237')) {
+    chiffres = chiffres.slice(3);
+  }
+  if (/^6\d{8}$/.test(chiffres)) {
+    return '237' + chiffres;
+  }
+  return null;
+}
+
 // Prédit l'opérateur (MTN/Orange) à partir d'un numéro, via POST /v2/predict-provider.
 // Doc : https://docs.pawapay.io/v2/api-reference/toolkit/predict-provider
 // Ne bloque jamais le flux : renvoie null si l'appel échoue ou si le fournisseur n'est pas un des deux attendus.
@@ -643,6 +659,40 @@ async function verifierStatutDepotPawaPay(depositId) {
       console.error("[pawapay] verifierStatutDepotPawaPay — réponse HTTP:", err.response.status, JSON.stringify(err.response.data));
     }
     return null;
+  }
+}
+
+// Une fois le numéro payeur connu (numéro WhatsApp du vendeur ou numéro saisi), prédit l'opérateur sur
+// CE numéro et propose les boutons MTN/Orange. Le pack ET le numéro payeur sont stockés dans conv.data
+// pour l'étape suivante (PAWAPAY_CHOOSE_NETWORK) — le crédit, lui, reste toujours sur user.phone_number.
+async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
+  const predicted = await predireOperateurPawaPay(payerPhone);
+  await supabase.from('conversations').upsert({
+    phone_number: phone,
+    step: 'PAWAPAY_CHOOSE_NETWORK',
+    data: { pack, payerPhone }
+  });
+
+  const boutonMtn = { type: 'reply', reply: { id: 'pawapay_mtn', title: 'MTN Mobile Money' } };
+  const boutonOrange = { type: 'reply', reply: { id: 'pawapay_orange', title: 'Orange Money' } };
+  const boutons = predicted === 'ORANGE' ? [boutonOrange, boutonMtn] : [boutonMtn, boutonOrange];
+
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nTu paies avec quel réseau ?` },
+          action: { buttons: boutons }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+  } catch (err) {
+    console.error("Erreur choix réseau pawaPay:", err.response ? err.response.data : err.message);
   }
 }
 
@@ -1593,16 +1643,14 @@ if (interactiveId.startsWith('pawapay_pack_') && PAWAPAY_ENABLED) {
   const credits = parseInt(interactiveId.replace('pawapay_pack_', ''), 10);
   const pack = PAWAPAY_PACKS.find(p => p.credits === credits);
   if (pack) {
-    const predicted = await predireOperateurPawaPay(user.phone_number);
     await supabase.from('conversations').upsert({
       phone_number: phone,
-      step: 'PAWAPAY_CHOOSE_NETWORK',
+      step: 'PAWAPAY_CHOOSE_PAYER',
       data: { pack }
     });
 
-    const boutonMtn = { type: 'reply', reply: { id: 'pawapay_mtn', title: 'MTN Mobile Money' } };
-    const boutonOrange = { type: 'reply', reply: { id: 'pawapay_orange', title: 'Orange Money' } };
-    const boutons = predicted === 'ORANGE' ? [boutonOrange, boutonMtn] : [boutonMtn, boutonOrange];
+    const boutonSoi = { type: 'reply', reply: { id: 'pawapay_payer_self', title: 'Mon numéro WhatsApp' } };
+    const boutonAutre = { type: 'reply', reply: { id: 'pawapay_payer_other', title: 'Un autre numéro' } };
 
     try {
       await axios.post(
@@ -1612,17 +1660,51 @@ if (interactiveId.startsWith('pawapay_pack_') && PAWAPAY_ENABLED) {
           type: 'interactive',
           interactive: {
             type: 'button',
-            body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nTu paies avec quel réseau ?` },
-            action: { buttons: boutons }
+            body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nQuel numéro va payer ?` },
+            action: { buttons: [boutonSoi, boutonAutre] }
           }
         },
         { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
       );
     } catch (err) {
-      console.error("Erreur choix réseau pawaPay:", err.response ? err.response.data : err.message);
+      console.error("Erreur choix payeur pawaPay:", err.response ? err.response.data : err.message);
     }
     return;
   }
+}
+
+if ((interactiveId === 'pawapay_payer_self' || interactiveId === 'pawapay_payer_other') && PAWAPAY_ENABLED) {
+  if (conv && conv.step === 'PAWAPAY_CHOOSE_PAYER' && conv.data && conv.data.pack) {
+    const pack = conv.data.pack;
+
+    if (interactiveId === 'pawapay_payer_other') {
+      await supabase.from('conversations').update({
+        step: 'PAWAPAY_CUSTOM_PAYER_PHONE',
+        data: { pack, attempts: 0 }
+      }).eq('phone_number', phone);
+      return await envoyerTexte(phone,
+        "Écris le numéro qui va payer :\n_Exemple :_ 6XX XX XX XX",
+        phoneId);
+    }
+
+    const payerPhone = normaliserNumeroPaiementPawaPay(user.phone_number);
+    if (!payerPhone) {
+      await supabase.from('conversations').update({
+        step: 'PAWAPAY_CUSTOM_PAYER_PHONE',
+        data: { pack, attempts: 0 }
+      }).eq('phone_number', phone);
+      return await envoyerTexte(phone,
+        "Ton numéro enregistré n'est pas valide pour le paiement. Écris le numéro qui va payer :\n_Exemple :_ 6XX XX XX XX",
+        phoneId);
+    }
+
+    return await demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone);
+  }
+}
+
+if (interactiveId === 'pawapay_cancel' && PAWAPAY_ENABLED) {
+  await supabase.from('conversations').delete().eq('phone_number', phone);
+  return await envoyerMenuPrincipal(phone, user, phoneId);
 }
 
 if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && PAWAPAY_ENABLED) {
@@ -1630,7 +1712,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     const pack = conv.data.pack;
     const providerCode = interactiveId === 'pawapay_mtn' ? PAWAPAY_PROVIDERS.MTN : PAWAPAY_PROVIDERS.ORANGE;
     const depositId = crypto.randomUUID();
-    const payerPhone = user.phone_number; // numéro payeur par défaut = numéro WhatsApp du vendeur
+    const payerPhone = conv.data.payerPhone || normaliserNumeroPaiementPawaPay(user.phone_number); // sécurité si absent
 
     await supabase.from('recharge_payments').insert({
       deposit_id: depositId,
@@ -1828,6 +1910,51 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
       await envoyerTexte(phone, `⚠️ Non reconnu : ${invalidLines.join(' / ')}`, phoneId);
     }
     return await envoyerBoutonsCart(phone, items, phoneId);
+  }
+
+  // Numéro payeur pawaPay saisi librement par le vendeur
+  if (conv && conv.step === 'PAWAPAY_CUSTOM_PAYER_PHONE' && text && PAWAPAY_ENABLED) {
+    const pack = conv.data && conv.data.pack;
+    if (!pack) {
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      return await envoyerMenuPrincipal(phone, user, phoneId);
+    }
+
+    const payerPhone = normaliserNumeroPaiementPawaPay(text);
+    if (payerPhone) {
+      return await demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone);
+    }
+
+    const attempts = ((conv.data && conv.data.attempts) || 0) + 1;
+    if (attempts >= 3) {
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      try {
+        await axios.post(
+          `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+          {
+            messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+            type: 'interactive',
+            interactive: {
+              type: 'button',
+              body: { text: 'Trop de numéros invalides.' },
+              action: { buttons: [{ type: 'reply', reply: { id: 'pawapay_cancel', title: 'Annuler' } }] }
+            }
+          },
+          { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+        );
+      } catch (err) {
+        console.error("Erreur annulation pawaPay:", err.response ? err.response.data : err.message);
+      }
+      return;
+    }
+
+    await supabase.from('conversations').update({
+      step: 'PAWAPAY_CUSTOM_PAYER_PHONE',
+      data: { pack, attempts }
+    }).eq('phone_number', phone);
+    return await envoyerTexte(phone,
+      "Ce numéro n'est pas valide. Écris-le comme ceci : 6XX XX XX XX",
+      phoneId);
   }
 
   // ------------------------------------------
