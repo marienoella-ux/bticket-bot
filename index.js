@@ -662,11 +662,54 @@ async function verifierStatutDepotPawaPay(depositId) {
   }
 }
 
-// Une fois le numéro payeur connu (numéro WhatsApp du vendeur ou numéro saisi), prédit l'opérateur sur
-// CE numéro et propose les boutons MTN/Orange. Le pack ET le numéro payeur sont stockés dans conv.data
-// pour l'étape suivante (PAWAPAY_CHOOSE_NETWORK) — le crédit, lui, reste toujours sur user.phone_number.
+// Noms d'affichage des opérateurs prédits par pawaPay (clé = retour de predireOperateurPawaPay).
+const PAWAPAY_NOM_AFFICHAGE_OPERATEUR = { MTN: 'MTN', ORANGE: 'Orange' };
+
+// Une fois le numéro payeur connu (numéro WhatsApp du vendeur ou numéro saisi), prédit l'opérateur sur CE numéro.
+// Si la prédiction réussit (MTN ou Orange), demande une confirmation avant de lancer le dépôt (étape
+// PAWAPAY_CONFIRM_DEPOSIT, provider déjà fixé). Si elle échoue (numéro inconnu, erreur réseau, hors Cameroun),
+// retombe sur les boutons MTN/Orange (étape PAWAPAY_CHOOSE_NETWORK) comme avant. Le crédit, lui, reste
+// toujours sur user.phone_number.
 async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
   const predicted = await predireOperateurPawaPay(payerPhone);
+
+  if (predicted === 'MTN' || predicted === 'ORANGE') {
+    const providerCode = PAWAPAY_PROVIDERS[predicted];
+    await supabase.from('conversations').upsert({
+      phone_number: phone,
+      step: 'PAWAPAY_CONFIRM_DEPOSIT',
+      data: { pack, payerPhone, providerCode }
+    });
+
+    try {
+      await axios.post(
+        `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+        {
+          messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+          type: 'interactive',
+          interactive: {
+            type: 'button',
+            body: {
+              text: `Tu vas payer *${pack.amount.toLocaleString('fr-FR')} FCFA* avec *${PAWAPAY_NOM_AFFICHAGE_OPERATEUR[predicted]}*, depuis le numéro ${masquerNumeroPawaPay(payerPhone)}.\n\nTu recevras une demande de code PIN sur ton téléphone.`
+            },
+            action: {
+              buttons: [
+                { type: 'reply', reply: { id: 'pawapay_confirm', title: 'Confirmer' } },
+                { type: 'reply', reply: { id: 'pawapay_change_number', title: 'Changer de numéro' } },
+                { type: 'reply', reply: { id: 'pawapay_cancel', title: 'Annuler' } }
+              ]
+            }
+          }
+        },
+        { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+      );
+    } catch (err) {
+      console.error("Erreur confirmation dépôt pawaPay:", err.response ? err.response.data : err.message);
+    }
+    return;
+  }
+
+  // Prédiction impossible : on retombe sur le choix manuel MTN/Orange, comme avant.
   await supabase.from('conversations').upsert({
     phone_number: phone,
     step: 'PAWAPAY_CHOOSE_NETWORK',
@@ -675,7 +718,6 @@ async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
 
   const boutonMtn = { type: 'reply', reply: { id: 'pawapay_mtn', title: 'MTN Mobile Money' } };
   const boutonOrange = { type: 'reply', reply: { id: 'pawapay_orange', title: 'Orange Money' } };
-  const boutons = predicted === 'ORANGE' ? [boutonOrange, boutonMtn] : [boutonMtn, boutonOrange];
 
   try {
     await axios.post(
@@ -686,7 +728,7 @@ async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
         interactive: {
           type: 'button',
           body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nTu paies avec quel réseau ?` },
-          action: { buttons: boutons }
+          action: { buttons: [boutonMtn, boutonOrange] }
         }
       },
       { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
@@ -694,6 +736,71 @@ async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
   } catch (err) {
     console.error("Erreur choix réseau pawaPay:", err.response ? err.response.data : err.message);
   }
+}
+
+// Demande au vendeur quel numéro va payer (boutons "Mon numéro WhatsApp" / "Un autre numéro").
+// Appelée après le choix du pack, et depuis "Changer de numéro" lors de la confirmation du dépôt.
+async function demanderNumeroPayeurPawaPay(phone, phoneId, pack) {
+  await supabase.from('conversations').upsert({
+    phone_number: phone,
+    step: 'PAWAPAY_CHOOSE_PAYER',
+    data: { pack }
+  });
+
+  const boutonSoi = { type: 'reply', reply: { id: 'pawapay_payer_self', title: 'Mon numéro WhatsApp' } };
+  const boutonAutre = { type: 'reply', reply: { id: 'pawapay_payer_other', title: 'Un autre numéro' } };
+
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nQuel numéro va payer ?` },
+          action: { buttons: [boutonSoi, boutonAutre] }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+  } catch (err) {
+    console.error("Erreur choix payeur pawaPay:", err.response ? err.response.data : err.message);
+  }
+}
+
+// Insère le paiement en attente, lance le dépôt pawaPay avec le provider retenu, et répond au vendeur.
+// Le crédit va toujours à user.phone_number ; payerPhone n'est utilisé que pour l'appel pawaPay.
+async function lancerDepotPawaPayEtRepondre(phone, phoneId, user, pack, payerPhone, providerCode) {
+  const depositId = crypto.randomUUID();
+
+  await supabase.from('recharge_payments').insert({
+    deposit_id: depositId,
+    phone_number: user.phone_number,
+    payer_phone: payerPhone,
+    pack_credits: pack.credits,
+    amount: pack.amount,
+    currency: PAWAPAY_CURRENCY,
+    provider: providerCode,
+    status: 'pending'
+  });
+  await supabase.from('conversations').delete().eq('phone_number', phone);
+
+  const reponse = await initierDepotPawaPay(depositId, pack.amount, payerPhone, providerCode);
+
+  if (reponse && reponse.status === 'REJECTED') {
+    console.error("[pawapay] dépôt rejeté — raison exacte:", JSON.stringify(reponse.failureReason || reponse));
+    await supabase.from('recharge_payments').update({ status: 'failed' }).eq('deposit_id', depositId);
+    return await envoyerTexte(phone,
+      "Le paiement n'a pas pu être lancé. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
+      phoneId);
+  }
+
+  // ACCEPTED, ou statut incertain (ex: HTTP 500/UNKNOWN_ERROR) : on ne suppose jamais un échec ici,
+  // le callback ou le filet de sécurité revérifieront auprès de pawaPay.
+  return await envoyerTexte(phone,
+    "💳 Vérifie ton téléphone et confirme avec ton code secret.",
+    phoneId);
 }
 
 // Revérifie le statut d'un paiement en attente auprès de pawaPay, puis crédite UNE SEULE FOIS si confirmé.
@@ -1643,32 +1750,7 @@ if (interactiveId.startsWith('pawapay_pack_') && PAWAPAY_ENABLED) {
   const credits = parseInt(interactiveId.replace('pawapay_pack_', ''), 10);
   const pack = PAWAPAY_PACKS.find(p => p.credits === credits);
   if (pack) {
-    await supabase.from('conversations').upsert({
-      phone_number: phone,
-      step: 'PAWAPAY_CHOOSE_PAYER',
-      data: { pack }
-    });
-
-    const boutonSoi = { type: 'reply', reply: { id: 'pawapay_payer_self', title: 'Mon numéro WhatsApp' } };
-    const boutonAutre = { type: 'reply', reply: { id: 'pawapay_payer_other', title: 'Un autre numéro' } };
-
-    try {
-      await axios.post(
-        `https://graph.facebook.com/v18.0/${phoneId}/messages`,
-        {
-          messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
-          type: 'interactive',
-          interactive: {
-            type: 'button',
-            body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nQuel numéro va payer ?` },
-            action: { buttons: [boutonSoi, boutonAutre] }
-          }
-        },
-        { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
-      );
-    } catch (err) {
-      console.error("Erreur choix payeur pawaPay:", err.response ? err.response.data : err.message);
-    }
+    await demanderNumeroPayeurPawaPay(phone, phoneId, pack);
     return;
   }
 }
@@ -1707,40 +1789,26 @@ if (interactiveId === 'pawapay_cancel' && PAWAPAY_ENABLED) {
   return await envoyerMenuPrincipal(phone, user, phoneId);
 }
 
+if (interactiveId === 'pawapay_change_number' && PAWAPAY_ENABLED) {
+  if (conv && conv.step === 'PAWAPAY_CONFIRM_DEPOSIT' && conv.data && conv.data.pack) {
+    await demanderNumeroPayeurPawaPay(phone, phoneId, conv.data.pack);
+    return;
+  }
+}
+
+if (interactiveId === 'pawapay_confirm' && PAWAPAY_ENABLED) {
+  if (conv && conv.step === 'PAWAPAY_CONFIRM_DEPOSIT' && conv.data && conv.data.pack && conv.data.payerPhone && conv.data.providerCode) {
+    return await lancerDepotPawaPayEtRepondre(phone, phoneId, user, conv.data.pack, conv.data.payerPhone, conv.data.providerCode);
+  }
+}
+
 if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && PAWAPAY_ENABLED) {
   if (conv && conv.step === 'PAWAPAY_CHOOSE_NETWORK' && conv.data && conv.data.pack) {
     const pack = conv.data.pack;
     const providerCode = interactiveId === 'pawapay_mtn' ? PAWAPAY_PROVIDERS.MTN : PAWAPAY_PROVIDERS.ORANGE;
-    const depositId = crypto.randomUUID();
     const payerPhone = conv.data.payerPhone || normaliserNumeroPaiementPawaPay(user.phone_number); // sécurité si absent
 
-    await supabase.from('recharge_payments').insert({
-      deposit_id: depositId,
-      phone_number: user.phone_number,
-      payer_phone: payerPhone,
-      pack_credits: pack.credits,
-      amount: pack.amount,
-      currency: PAWAPAY_CURRENCY,
-      provider: providerCode,
-      status: 'pending'
-    });
-    await supabase.from('conversations').delete().eq('phone_number', phone);
-
-    const reponse = await initierDepotPawaPay(depositId, pack.amount, payerPhone, providerCode);
-
-    if (reponse && reponse.status === 'REJECTED') {
-      console.error("[pawapay] dépôt rejeté — raison exacte:", JSON.stringify(reponse.failureReason || reponse));
-      await supabase.from('recharge_payments').update({ status: 'failed' }).eq('deposit_id', depositId);
-      return await envoyerTexte(phone,
-        "Le paiement n'a pas pu être lancé. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
-        phoneId);
-    }
-
-    // ACCEPTED, ou statut incertain (ex: HTTP 500/UNKNOWN_ERROR) : on ne suppose jamais un échec ici,
-    // le callback ou le filet de sécurité revérifieront auprès de pawaPay.
-    return await envoyerTexte(phone,
-      "💳 Vérifie ton téléphone et confirme avec ton code secret.",
-      phoneId);
+    return await lancerDepotPawaPayEtRepondre(phone, phoneId, user, pack, payerPhone, providerCode);
   }
 }
   }
