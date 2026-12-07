@@ -1704,18 +1704,27 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
 
     if (conv.step === 'ONBOARDING_SHOP_NAME') {
       // Inscription immédiate : le vendeur est créé et approuvé tout de suite, sans attente admin.
+      const shopName = text.trim();
+      const referredBy = conv.data.referred_by || null;
+
       await supabase.from('users').insert([{
         phone_number: phone,
         first_name: conv.data.first_name,
-        shop_name: text.trim(),
+        shop_name: shopName,
         logo_url: null,
         is_approved: false,
         receipt_quota: 0,
-        referred_by: conv.data.referred_by || null
+        referred_by: referredBy
       }]);
       await supabase.from('conversations').delete().eq('phone_number', phone);
 
       await approuverVendeur(phone, QUOTA_DEFAUT_APPROBATION, phoneId);
+
+      if (ADMIN_PHONE) {
+        await envoyerTexte(ADMIN_PHONE,
+          `Nouveau vendeur : ${shopName} (${masquerNumeroPawaPay(phone)})${referredBy ? ', parrainé' : ''}.`,
+          phoneId);
+      }
       return;
     }
 
