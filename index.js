@@ -68,7 +68,7 @@ const translations = {
     btn_sales: "Mes ventes",
     btn_help: "❓ Aide",
     welcome_new: "Bienvenue sur B-Ticket Express {name} !\n\nTon compte est en cours d'activation par notre équipe administrative. Tu recevras une notification très rapidement.",
-    congrats_approved: "Bienvenue {name} ! Ton compte B-Ticket est prêt.\nTu as *15 reçus offerts* pour démarrer. On est ensemble.",
+    congrats_approved: "Bienvenue {name} ! Ton compte B-Ticket est prêt.\nTu as *{quota} reçus offerts* pour démarrer. On est ensemble.",
     recharge_success: "💳 *Recharge confirmée {name} !*\n\n+{quota} reçus\nNouveau solde : *{total} reçus*",
     guide_usage: "*Ta première vente en 10 secondes*\n" +
       "Écris : Produit, Quantité, Prix\n" +
@@ -92,7 +92,7 @@ const translations = {
     btn_sales: "My sales",
     btn_help: "❓ Help",
     welcome_new: "Welcome to B-Ticket Express {name}!\n\nYour account is being activated by our team. You will receive a notification shortly.",
-    congrats_approved: "Welcome {name}! Your B-Ticket account is ready.\nYou have *15 free receipts* to get started. We're in this together.",
+    congrats_approved: "Welcome {name}! Your B-Ticket account is ready.\nYou have *{quota} free receipts* to get started. We're in this together.",
     recharge_success: "{name} Your account has been topped up with {quota} receipts! New balance: {total} receipts.",
     // In translations.fr, next to congrats_approved
     guide_usage: "*Your first sale in 10 seconds*\n" +
