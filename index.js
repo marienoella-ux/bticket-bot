@@ -1100,11 +1100,7 @@ async function envoyerListeAttente(phone, phoneId) {
 async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
   try {
     if (!user.receipt_quota || user.receipt_quota <= 0) {
-      return await envoyerTexte(
-        phone,
-        `⚠️ *Solde épuisé (0 reçu restant).*\n\nRecharge ton compte pour continuer à générer des reçus.`,
-        phoneId
-      );
+      return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
     }
 
     const totalAmount = items.reduce((sum, item) => sum + item.total_price, 0);
@@ -2031,6 +2027,11 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
       return await envoyerTexte(phone, "Montant invalide. Exemple : `2, 4500` ou juste `2`.\n\n💡 Tape AIDE si tu es perdu.", phoneId);
     }
 
+    const panierExistant = conv.data.items && conv.data.items.length > 0;
+    if (!panierExistant && (!user.receipt_quota || user.receipt_quota <= 0)) {
+      return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
+    }
+
     const items = [...(conv.data.items || []), { name: prod.name, qty, total_price: finalPrice }];
     await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
     return await envoyerBoutonsCart(phone, items, phoneId);
@@ -2096,6 +2097,11 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
       return await envoyerTexte(phone,
         `Aucun article reconnu. Écris le nom exactement comme dans ton catalogue.\n\n_Exemple avec tes articles :_\n${exemple}${sesArticles && sesArticles[0] ? ', 2' : ''}\n\n💡 Tape AIDE si tu es perdu.`,
         phoneId);
+    }
+
+    const panierExistant = existingItems.length > 0;
+    if (!panierExistant && (!user.receipt_quota || user.receipt_quota <= 0)) {
+      return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
     }
 
     await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
