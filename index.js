@@ -47,6 +47,7 @@ const PAWAPAY_API_TOKEN = process.env.PAWAPAY_API_TOKEN;
 const PAWAPAY_BASE_URL = process.env.PAWAPAY_BASE_URL;
 const PAWAPAY_ENABLED = process.env.PAWAPAY_ENABLED === 'true';
 const PAWAPAY_CALLBACK_SECRET = process.env.PAWAPAY_CALLBACK_SECRET;
+const PAWAPAY_ORANGE_ENABLED = process.env.PAWAPAY_ORANGE_ENABLED === 'true'; // Orange Money pawaPay pas encore actif en prod (seul MTN l'est) ; défaut false si absente
 
 // --- INITIALISATION SUPABASE ---
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -672,6 +673,19 @@ async function verifierStatutDepotPawaPay(depositId) {
 // Noms d'affichage des opérateurs prédits par pawaPay (clé = retour de predireOperateurPawaPay).
 const PAWAPAY_NOM_AFFICHAGE_OPERATEUR = { MTN: 'MTN', ORANGE: 'Orange' };
 
+// Orange Money pawaPay pas encore actif en prod (PAWAPAY_ORANGE_ENABLED=false) : message court + recharge
+// manuelle existante (code marchand) ou MTN, sans jamais lancer de dépôt pawaPay pour Orange.
+async function refuserOrangeIndisponiblePawaPay(phone, phoneId) {
+  await envoyerTexte(phone,
+    `Le paiement automatique Orange Money n'est pas encore disponible pour l'instant.\n\n` +
+    `Tu peux :\n` +
+    `• Payer avec *MTN Mobile Money* : tape *RECHARGE* puis choisis MTN.\n` +
+    `• Payer manuellement : paie au code marchand Orange Money *[ton code]*, puis réponds avec *Nom du payeur, Montant*.\n` +
+    `_Exemple :_ Jean Mballa, 5000`,
+    phoneId);
+  return await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_RECHARGE_PROOF' });
+}
+
 // Une fois le numéro payeur connu (numéro WhatsApp du vendeur ou numéro saisi), prédit l'opérateur sur CE numéro.
 // Si la prédiction réussit (MTN ou Orange), demande une confirmation avant de lancer le dépôt (étape
 // PAWAPAY_CONFIRM_DEPOSIT, provider déjà fixé). Si elle échoue (numéro inconnu, erreur réseau, hors Cameroun),
@@ -679,6 +693,10 @@ const PAWAPAY_NOM_AFFICHAGE_OPERATEUR = { MTN: 'MTN', ORANGE: 'Orange' };
 // toujours sur user.phone_number.
 async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
   const predicted = await predireOperateurPawaPay(payerPhone);
+
+  if (predicted === 'ORANGE' && !PAWAPAY_ORANGE_ENABLED) {
+    return await refuserOrangeIndisponiblePawaPay(phone, phoneId);
+  }
 
   if (predicted === 'MTN' || predicted === 'ORANGE') {
     const providerCode = PAWAPAY_PROVIDERS[predicted];
@@ -725,6 +743,7 @@ async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
 
   const boutonMtn = { type: 'reply', reply: { id: 'pawapay_mtn', title: 'MTN Mobile Money' } };
   const boutonOrange = { type: 'reply', reply: { id: 'pawapay_orange', title: 'Orange Money' } };
+  const boutons = PAWAPAY_ORANGE_ENABLED ? [boutonMtn, boutonOrange] : [boutonMtn];
 
   try {
     await axios.post(
@@ -735,7 +754,7 @@ async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
         interactive: {
           type: 'button',
           body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nTu paies avec quel réseau ?` },
-          action: { buttons: [boutonMtn, boutonOrange] }
+          action: { buttons: boutons }
         }
       },
       { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
@@ -779,6 +798,11 @@ async function demanderNumeroPayeurPawaPay(phone, phoneId, pack) {
 // Insère le paiement en attente, lance le dépôt pawaPay avec le provider retenu, et répond au vendeur.
 // Le crédit va toujours à user.phone_number ; payerPhone n'est utilisé que pour l'appel pawaPay.
 async function lancerDepotPawaPayEtRepondre(phone, phoneId, user, pack, payerPhone, providerCode) {
+  if (providerCode === PAWAPAY_PROVIDERS.ORANGE && !PAWAPAY_ORANGE_ENABLED) {
+    // Garde-fou : Orange désactivé, on ne lance jamais de dépôt même si ce chemin a été atteint autrement.
+    return await refuserOrangeIndisponiblePawaPay(phone, phoneId);
+  }
+
   const depositId = crypto.randomUUID();
 
   await supabase.from('recharge_payments').insert({
