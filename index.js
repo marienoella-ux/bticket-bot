@@ -638,6 +638,9 @@ async function initierDepotPawaPay(depositId, amount, payerPhone, providerCode) 
   }
 }
 
+// Dernier statut pawaPay loggé par depositId, pour n'écrire la ligne de réponse qu'au changement de statut.
+const pawapayDernierStatutLogue = new Map();
+
 // Revérifie le statut réel d'un dépôt auprès de pawaPay — jamais de confiance aveugle dans un callback.
 // Doc : https://docs.pawapay.io/v2/api-reference/deposits/check-deposit-status
 async function verifierStatutDepotPawaPay(depositId) {
@@ -651,7 +654,11 @@ async function verifierStatutDepotPawaPay(depositId) {
       `${PAWAPAY_BASE_URL}/v2/deposits/${depositId}`,
       { headers: { Authorization: `Bearer ${PAWAPAY_API_TOKEN}` } }
     );
-    console.log("[pawapay] verifierStatutDepotPawaPay — réponse pawaPay:", res.status, JSON.stringify(res.data));
+    const statutComparable = res.data && res.data.status === 'NOT_FOUND' ? 'NOT_FOUND' : (res.data && res.data.data && res.data.data.status);
+    if (pawapayDernierStatutLogue.get(depositId) !== statutComparable) {
+      console.log("[pawapay] verifierStatutDepotPawaPay — réponse pawaPay:", res.status, JSON.stringify(res.data));
+      pawapayDernierStatutLogue.set(depositId, statutComparable);
+    }
     return res.data; // { status: 'FOUND'|'NOT_FOUND', data?: { status: 'COMPLETED'|'FAILED'|... , ... } }
   } catch (err) {
     console.error("[pawapay] verifierStatutDepotPawaPay — erreur:", err.message, err.stack);
@@ -796,6 +803,20 @@ async function lancerDepotPawaPayEtRepondre(phone, phoneId, user, pack, payerPho
       phoneId);
   }
 
+  // Rapproche le filet de sécurité pour ce dépôt précis (en plus du contrôle périodique, qui ne le
+  // considère qu'à partir de PAWAPAY_RECHECK_AFTER_MS) : deux relectures rapides, le crédit restant
+  // toujours via credit_recharge (idempotent) à l'intérieur de traiterDepotFinalise.
+  setTimeout(() => {
+    traiterDepotFinalise(depositId).catch(err => {
+      console.error("❌ Erreur relecture rapide (30s) pawaPay:", err);
+    });
+  }, 30 * 1000);
+  setTimeout(() => {
+    traiterDepotFinalise(depositId).catch(err => {
+      console.error("❌ Erreur relecture rapide (2min) pawaPay:", err);
+    });
+  }, 2 * 60 * 1000);
+
   // ACCEPTED, ou statut incertain (ex: HTTP 500/UNKNOWN_ERROR) : on ne suppose jamais un échec ici,
   // le callback ou le filet de sécurité revérifieront auprès de pawaPay.
   return await envoyerTexte(phone,
@@ -815,11 +836,17 @@ async function traiterDepotFinalise(depositId) {
   if (!paiement || paiement.status === 'completed' || paiement.status === 'failed') return null; // déjà traité ou inconnu — idempotence
 
   const verif = await verifierStatutDepotPawaPay(depositId);
-  if (!verif || verif.status !== 'FOUND' || !verif.data) return null; // pas d'info fiable, on retentera plus tard
+  if (!verif) return null; // appel pawaPay en échec (réseau, auth...), pas d'info fiable, on retentera plus tard
+
+  if (verif.status === 'NOT_FOUND') return 'NOT_FOUND';
+
+  if (verif.status !== 'FOUND' || !verif.data) return null; // réponse inattendue, pas d'info fiable, on retentera plus tard
 
   const statutReel = verif.data.status;
 
   if (statutReel === 'COMPLETED') {
+    pawapaySuiviReconciliation.delete(depositId);
+    pawapayDernierStatutLogue.delete(depositId);
     const { data: nouveauSolde, error } = await supabase.rpc('credit_recharge', { p_deposit_id: depositId });
 
     if (error) {
@@ -835,6 +862,8 @@ async function traiterDepotFinalise(depositId) {
       WHATSAPP_PHONE_NUMBER_ID
     );
   } else if (statutReel === 'FAILED') {
+    pawapaySuiviReconciliation.delete(depositId);
+    pawapayDernierStatutLogue.delete(depositId);
     const statutOrigine = paiement.status;
     const { data: maj } = await supabase
       .from('recharge_payments')
@@ -861,6 +890,15 @@ async function traiterDepotFinalise(depositId) {
 
 // Filet de sécurité : pour les paiements pending dont le callback n'est jamais arrivé, revérifie le statut.
 // Au-delà de PAWAPAY_EXPIRE_AFTER_MS sans statut final, abandonne proprement (expired) et prévient le vendeur.
+const PAWAPAY_NOT_FOUND_TIMEOUT_MS = 30 * 60 * 1000;
+const PAWAPAY_RECONCILIATION_RECHECK_MS = 20 * 60 * 1000; // rythme lent (15-30 min) pour un dépôt déjà vu en IN_RECONCILIATION
+const PAWAPAY_RECONCILIATION_EXPIRE_MS = 48 * 60 * 60 * 1000;
+
+// Suivi en mémoire (par depositId) des dépôts en IN_RECONCILIATION : sert à ralentir leur relecture et à
+// n'envoyer les messages vendeur/admin qu'une seule fois. Se réinitialise si le process redémarre — sans
+// incidence sur le statut réel en base, seulement sur le rythme de relecture et un éventuel message renvoyé.
+const pawapaySuiviReconciliation = new Map();
+
 async function verifierPaiementsPawapayEnAttente() {
   if (!PAWAPAY_ENABLED) return;
 
@@ -872,9 +910,73 @@ async function verifierPaiementsPawapayEnAttente() {
     .lt('created_at', seuilRecheck);
 
   for (const paiement of (enAttente || [])) {
+    const suivi = pawapaySuiviReconciliation.get(paiement.deposit_id);
+    if (suivi && (Date.now() - suivi.dernierCheck) < PAWAPAY_RECONCILIATION_RECHECK_MS) {
+      continue; // déjà vu en IN_RECONCILIATION récemment : rythme lent, pas de nouvel appel pawaPay ce tick
+    }
+
     const statutReel = await traiterDepotFinalise(paiement.deposit_id);
 
-    if (statutReel === 'PROCESSING' || statutReel === 'IN_RECONCILIATION' || statutReel === 'ACCEPTED') continue; // pawaPay traite encore, ne pas expirer
+    if (statutReel === 'NOT_FOUND') {
+      pawapaySuiviReconciliation.delete(paiement.deposit_id);
+      const tropVieuxNotFound = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_NOT_FOUND_TIMEOUT_MS;
+      if (tropVieuxNotFound) {
+        await supabase.from('recharge_payments').update({ status: 'failed' }).eq('deposit_id', paiement.deposit_id).eq('status', 'pending');
+      }
+      continue;
+    }
+
+    if (statutReel === 'IN_RECONCILIATION') {
+      const tropVieuxReconciliation = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_RECONCILIATION_EXPIRE_MS;
+
+      if (tropVieuxReconciliation) {
+        const { data: maj } = await supabase
+          .from('recharge_payments')
+          .update({ status: 'expired' })
+          .eq('deposit_id', paiement.deposit_id)
+          .eq('status', 'pending')
+          .select();
+
+        pawapaySuiviReconciliation.delete(paiement.deposit_id);
+
+        if (maj && maj.length > 0) {
+          await envoyerTexte(
+            paiement.phone_number,
+            "On n'a pas reçu de confirmation de ton paiement. Si ton compte a été débité, ton solde sera crédité dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.",
+            WHATSAPP_PHONE_NUMBER_ID
+          );
+        }
+        continue;
+      }
+
+      const dejaVu = suivi || { vendeurPrevenu: false, adminPrevenu: false };
+
+      if (!dejaVu.vendeurPrevenu) {
+        await envoyerTexte(
+          paiement.phone_number,
+          "Ton paiement est en cours de vérification, on revient vers toi.",
+          WHATSAPP_PHONE_NUMBER_ID
+        );
+      }
+      if (!dejaVu.adminPrevenu && ADMIN_PHONE) {
+        await envoyerTexte(
+          ADMIN_PHONE,
+          `⚠️ Paiement pawaPay en vérification prolongée (IN_RECONCILIATION) — depositId ${paiement.deposit_id}, vendeur ${masquerNumeroPawaPay(paiement.phone_number)}.`,
+          WHATSAPP_PHONE_NUMBER_ID
+        );
+      }
+
+      pawapaySuiviReconciliation.set(paiement.deposit_id, {
+        dernierCheck: Date.now(),
+        vendeurPrevenu: true,
+        adminPrevenu: true
+      });
+      continue;
+    }
+
+    pawapaySuiviReconciliation.delete(paiement.deposit_id);
+
+    if (statutReel === 'PROCESSING' || statutReel === 'ACCEPTED') continue; // pawaPay traite encore, ne pas expirer
 
     if (statutReel === 'COMPLETED') {
       const { data: paiementActuel } = await supabase
