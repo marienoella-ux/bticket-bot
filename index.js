@@ -11,7 +11,6 @@ const QUOTA_DEFAUT_APPROBATION = 15;
 const REFERRAL_BONUS_PARRAIN = 10;
 const REFERRAL_BONUS_FILLEUL = 5;
 const BOT_WHATSAPP_NUMBER = "237678107193"; // format E.164 sans le +
-const MESSAGE_COMPTE_SUSPENDU = "Ton compte est suspendu. Contacte-nous si tu penses que c'est une erreur.";
 
 // Packs de recharge pawaPay — crédits fixes par pack (TARIF_REF_FCFA reste utilisé par le flux manuel existant)
 const PAWAPAY_PACKS = [
@@ -50,6 +49,8 @@ const PAWAPAY_ENABLED = process.env.PAWAPAY_ENABLED === 'true';
 const PAWAPAY_CALLBACK_SECRET = process.env.PAWAPAY_CALLBACK_SECRET;
 const PAWAPAY_ORANGE_ENABLED = process.env.PAWAPAY_ORANGE_ENABLED === 'true'; // Orange Money pawaPay pas encore actif en prod (seul MTN l'est) ; défaut false si absente
 const ORANGE_MERCHANT_CODE = process.env.ORANGE_MERCHANT_CODE || ''; // code marchand pour la recharge manuelle ; si absent, aucune option de paiement manuel n'est affichée
+const SUPPORT_CONTACT = process.env.SUPPORT_CONTACT || ''; // contact affiché à un compte suspendu ; si absent, cette ligne n'est pas affichée
+const MESSAGE_COMPTE_SUSPENDU = "Ton compte est suspendu." + (SUPPORT_CONTACT ? `\nSi tu penses que c'est une erreur, écris-nous : ${SUPPORT_CONTACT}` : '');
 
 // --- INITIALISATION SUPABASE ---
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
