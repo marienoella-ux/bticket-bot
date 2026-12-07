@@ -1434,6 +1434,29 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       console.error(`⚠️ AUCUNE LIGNE TROUVÉE pour phone_number = "${user.phone_number}"`);
     } else {
       user.receipt_quota = newQuota;
+
+      // Bonus de parrainage versé une seule fois, au premier reçu généré avec succès par le filleul.
+      // referral_rewarded (sql/referral_rewarded.sql) garantit qu'il n'est jamais versé deux fois.
+      if (user.referred_by && !user.referral_rewarded) {
+        const { data: majFilleul } = await supabase
+          .from('users')
+          .update({ referral_rewarded: true, receipt_quota: newQuota + REFERRAL_BONUS_FILLEUL })
+          .eq('phone_number', user.phone_number)
+          .eq('referral_rewarded', false)
+          .select();
+
+        if (majFilleul && majFilleul.length > 0) {
+          user.receipt_quota = majFilleul[0].receipt_quota;
+          const { data: referrer } = await supabase.from('users').select('*').eq('phone_number', user.referred_by).single();
+          if (referrer) {
+            const newReferrerQuota = (referrer.receipt_quota || 0) + REFERRAL_BONUS_PARRAIN;
+            await supabase.from('users').update({ receipt_quota: newReferrerQuota }).eq('phone_number', user.referred_by);
+            await envoyerTexte(user.referred_by,
+              `🎉 ${user.shop_name} a rejoint B-Ticket grâce à toi ! +${REFERRAL_BONUS_PARRAIN} reçus offerts, nouveau solde : ${newReferrerQuota}. On est ensemble 🤝`,
+              phoneId);
+          }
+        }
+      }
     }
 
     const mediaRes = await uploaderMediaWhatsApp(imageBuffer, 'image/png', phoneId);
