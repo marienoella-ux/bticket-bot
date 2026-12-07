@@ -1639,6 +1639,24 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
         }
       }
     }
+
+    if (textUpper.startsWith('BLOQUER')) {
+      const parts = text.split(' ');
+      if (parts.length >= 2) {
+        const targetPhone = parts[1].replace(/[^0-9]/g, '');
+        await supabase.from('users').update({ is_approved: false }).eq('phone_number', targetPhone);
+        return await envoyerTexte(phone, `🚫 Compte ${targetPhone} bloqué.`, phoneId);
+      }
+    }
+
+    if (textUpper.startsWith('DEBLOQUER')) {
+      const parts = text.split(' ');
+      if (parts.length >= 2) {
+        const targetPhone = parts[1].replace(/[^0-9]/g, '');
+        await supabase.from('users').update({ is_approved: true }).eq('phone_number', targetPhone);
+        return await envoyerTexte(phone, `✅ Compte ${targetPhone} débloqué.`, phoneId);
+      }
+    }
   }
   // ------------------------------------------
   // CHARGEMENT PROFIL UTILISATEUR + CONVERSATION
@@ -1734,7 +1752,7 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
   }
 
   if (!user.is_approved) {
-    return await envoyerTexte(phone, "⏳ Ton compte est en attente d'approbation par l'administrateur. Merci de patienter !", phoneId);
+    return await envoyerTexte(phone, "Ton compte est suspendu. Contacte-nous si tu penses que c'est une erreur.", phoneId);
   }
 
   if (text && text.toLowerCase().trim() === 'logo') {
