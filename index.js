@@ -1124,6 +1124,30 @@ async function approuverVendeur(targetPhone, baseQuota, phoneId) {
   return { welcomeQuota: baseQuota };
 }
 
+// Crée le compte vendeur, l'approuve immédiatement (approuverVendeur) et notifie ADMIN_PHONE.
+// Utilisée à la fin normale de l'onboarding (ONBOARDING_SHOP_NAME) et pour finaliser une conversation
+// restée sur une ancienne étape d'onboarding supprimée (ONBOARDING_CATALOG, ONBOARDING_LOGO).
+async function finaliserInscriptionVendeur(phone, firstName, shopName, referredBy, phoneId) {
+  await supabase.from('users').insert([{
+    phone_number: phone,
+    first_name: firstName,
+    shop_name: shopName,
+    logo_url: null,
+    is_approved: false,
+    receipt_quota: 0,
+    referred_by: referredBy || null
+  }]);
+  await supabase.from('conversations').delete().eq('phone_number', phone);
+
+  await approuverVendeur(phone, QUOTA_DEFAUT_APPROBATION, phoneId);
+
+  if (ADMIN_PHONE) {
+    await envoyerTexte(ADMIN_PHONE,
+      `Nouveau vendeur : ${shopName} (${masquerNumeroPawaPay(phone)})${referredBy ? ', parrainé' : ''}.`,
+      phoneId);
+  }
+}
+
 // 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4, HD, footer fixe en bas
 async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
   try {
@@ -1721,32 +1745,19 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
     }
 
     if (conv.step === 'ONBOARDING_SHOP_NAME') {
-      // Inscription immédiate : le vendeur est créé et approuvé tout de suite, sans attente admin.
-      const shopName = text.trim();
-      const referredBy = conv.data.referred_by || null;
-
-      await supabase.from('users').insert([{
-        phone_number: phone,
-        first_name: conv.data.first_name,
-        shop_name: shopName,
-        logo_url: null,
-        is_approved: false,
-        receipt_quota: 0,
-        referred_by: referredBy
-      }]);
-      await supabase.from('conversations').delete().eq('phone_number', phone);
-
-      await approuverVendeur(phone, QUOTA_DEFAUT_APPROBATION, phoneId);
-
-      if (ADMIN_PHONE) {
-        await envoyerTexte(ADMIN_PHONE,
-          `Nouveau vendeur : ${shopName} (${masquerNumeroPawaPay(phone)})${referredBy ? ', parrainé' : ''}.`,
-          phoneId);
-      }
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, text.trim(), conv.data.referred_by, phoneId);
       return;
     }
 
-    // Cas de repli : conv existe mais avec un step inconnu — on relance proprement
+    // Conversations restées sur d'anciennes étapes d'onboarding supprimées (ONBOARDING_CATALOG,
+    // ONBOARDING_LOGO) : prénom et boutique étaient déjà connus à ce stade, on finalise directement
+    // au lieu de perdre cette saisie en relançant depuis zéro.
+    if ((conv.step === 'ONBOARDING_CATALOG' || conv.step === 'ONBOARDING_LOGO') && conv.data && conv.data.first_name && conv.data.shop_name) {
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, conv.data.shop_name, conv.data.referred_by, phoneId);
+      return;
+    }
+
+    // Cas de repli : conv existe mais avec un step inconnu (ou données incomplètes) — on relance proprement
     await supabase.from('conversations').delete().eq('phone_number', phone);
     return await envoyerTexte(phone, "Bienvenue sur *B-Ticket* ! 🧾\n\nC'est quoi ton prénom ?", phoneId);
   }
