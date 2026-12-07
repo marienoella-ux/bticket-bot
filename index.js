@@ -68,23 +68,20 @@ const translations = {
     btn_sales: "Mes ventes",
     btn_help: "❓ Aide",
     welcome_new: "Bienvenue sur B-Ticket Express {name} !\n\nTon compte est en cours d'activation par notre équipe administrative. Tu recevras une notification très rapidement.",
-    congrats_approved: "🎉 *Félicitations {name} !*\n\nTon compte B-Ticket est activé.\n💳 *{quota} reçus* offerts pour démarrer.\n\nOn est ensemble ! 🤝",
+    congrats_approved: "Bienvenue {name} ! Ton compte B-Ticket est prêt.\nTu as *15 reçus offerts* pour démarrer. On est ensemble.",
     recharge_success: "💳 *Recharge confirmée {name} !*\n\n+{quota} reçus\nNouveau solde : *{total} reçus*",
-    guide_usage: "📘 *Bienvenue dans B-Ticket !*\n\n" +
-      "👉 *À chaque vente, tape juste :*\n" +
-      "`Produit, Quantité, Prix`\n" +
-      "_Exemple :_ Sac de riz, 2, 30000\n" +
+    guide_usage: "*Ta première vente en 10 secondes*\n" +
+      "Écris : Produit, Quantité, Prix\n" +
+      "Exemple : Sac de riz, 2, 30000\n" +
       "Ton reçu arrive en quelques secondes.\n\n" +
-      "_Tu préfères choisir dans ton catalogue ? Tape_ *MENU*.\n\n" +
-      "Pour ajouter tes articles, tape *CATALOGUE*.\n" +
-      "Pour ajouter ton logo, tape *LOGO*.\n\n" +
-      "*Pour gérer ton compte :*\n" +
-      "LOGO — ajouter ton logo aux reçus\n" +
-      "RECHARGE — recharger ton solde\n" +
-      "PARRAINAGE — invite et gagne des reçus\n" +
-      "LANGUE — changer la langue\n" +
-      "AIDE — revoir ce message\n\n" +
-      "🎁 *15 reçus offerts* chaque 1er du mois, en plus de ton solde."
+      "*Pour aller plus loin, tape*\n" +
+      "MENU : pour vendre depuis ton catalogue\n" +
+      "CATALOGUE : pour ajouter tes articles\n" +
+      "LOGO : pour mettre ton logo sur tes reçus\n" +
+      "RECHARGE : pour recharger ton solde\n" +
+      "PARRAINAGE : pour inviter et gagner des reçus\n" +
+      "AIDE : pour revoir ce message\n\n" +
+      "15 reçus offerts chaque 1er du mois."
   },
   en: {
     lang_changed: "Language changed to English 🇬🇧",
@@ -95,24 +92,21 @@ const translations = {
     btn_sales: "My sales",
     btn_help: "❓ Help",
     welcome_new: "Welcome to B-Ticket Express {name}!\n\nYour account is being activated by our team. You will receive a notification shortly.",
-    congrats_approved: "🎉 Congratulations {name}! Your B-Ticket account has been approved with a quota of {quota} receipts.",
+    congrats_approved: "Welcome {name}! Your B-Ticket account is ready.\nYou have *15 free receipts* to get started. We're in this together.",
     recharge_success: "{name} Your account has been topped up with {quota} receipts! New balance: {total} receipts.",
     // In translations.fr, next to congrats_approved
-    guide_usage: "📘 *Welcome to B-Ticket!*\n\n" +
-      "👉 *For every sale, just type:*\n" +
-      "`Product, Quantity, Price`\n" +
-      "_Example:_ Bag of rice, 2, 30000\n" +
+    guide_usage: "*Your first sale in 10 seconds*\n" +
+      "Type: Product, Quantity, Price\n" +
+      "Example: Bag of rice, 2, 30000\n" +
       "Your receipt arrives in seconds.\n\n" +
-      "_Prefer picking from your catalog? Type_ *MENU*.\n\n" +
-      "To add your items, type *CATALOG*.\n" +
-      "To add your logo, type *LOGO*.\n\n" +
-      "*To manage your account:*\n" +
-      "LOGO — add your logo to receipts\n" +
-      "RECHARGE — top up your balance\n" +
-      "REFERRAL — invite and earn receipts\n" +
-      "LANGUAGE — switch language\n" +
-      "HELP — see this message again\n\n" +
-      "🎁 *15 free receipts* every 1st of the month, on top of your balance."
+      "*To go further, type*\n" +
+      "MENU: to sell from your catalog\n" +
+      "CATALOG: to add your items\n" +
+      "LOGO: to put your logo on your receipts\n" +
+      "RECHARGE: to top up your balance\n" +
+      "REFERRAL: to invite and earn receipts\n" +
+      "HELP: to see this message again\n\n" +
+      "15 free receipts every 1st of the month."
   }
 };
 
@@ -125,7 +119,7 @@ function t(user, key) {
   const firstName = user?.first_name || user?.full_name?.split(' ')[0] || user?.shop_name || '';
   
   // Remplacer {name} par le prénom
-  return text.replace('{name}', firstName).replace(/\s+/g, ' ');
+  return text.replace('{name}', firstName).replace(/ {2,}/g, ' ');
 }
 
 // Parsing tolérant d'un nombre saisi par l'utilisateur (retire espaces, points, virgules, lettres)
