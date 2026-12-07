@@ -76,6 +76,8 @@ const translations = {
       "_Exemple :_ Sac de riz, 2, 30000\n" +
       "Ton reçu arrive en quelques secondes.\n\n" +
       "_Tu préfères choisir dans ton catalogue ? Tape_ *MENU*.\n\n" +
+      "Pour ajouter tes articles, tape *CATALOGUE*.\n" +
+      "Pour ajouter ton logo, tape *LOGO*.\n\n" +
       "*Pour gérer ton compte :*\n" +
       "LOGO — ajouter ton logo aux reçus\n" +
       "RECHARGE — recharger ton solde\n" +
@@ -1678,99 +1680,20 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
     }
 
     if (conv.step === 'ONBOARDING_SHOP_NAME') {
-      // ⬇️ Plus d'insertion en base ici — juste stocké dans la conversation
-      await supabase.from('conversations').update({
-        step: 'ONBOARDING_CATALOG',
-        data: { ...conv.data, shop_name: text.trim(), catalog_items: [] }
-      }).eq('phone_number', phone);
-      return await envoyerTexte(phone,
-        "Parfait ! Envoie maintenant tes articles, un par ligne, au format *Nom, Prix* :\n\n_Exemple :_\nRobe, 5000\nChaussures, 8000\nSac, 12000\n\nOu écris *PASSER* pour le faire plus tard.",
-        phoneId);
-    }
-
-    if (conv.step === 'ONBOARDING_CATALOG') {
-      const tLower = text.trim().toLowerCase();
-      if (tLower === 'passer') {
-        await supabase.from('conversations').update({
-          step: 'ONBOARDING_LOGO',
-          data: { ...conv.data, catalog_items: [] }
-        }).eq('phone_number', phone);
-        return await envoyerTexte(phone,
-          "📷 Une dernière chose, si tu veux : envoie une photo de ton logo.\n\nOu écris *PASSER*, tu pourras l'ajouter n'importe quand.",
-          phoneId);
-      }
-
-      const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-      const items = [];
-      const invalidLines = [];
-      for (const line of lines) {
-        const parts = line.split(',').map(p => p.trim());
-        const price = parts.length === 2 ? parseNombre(parts[1]) : NaN;
-        if (parts.length === 2 && parts[0] && price > 0) {
-          items.push({ name: parts[0], price });
-        } else {
-          invalidLines.push(line);
-        }
-      }
-
-      if (items.length === 0) {
-        return await envoyerTexte(phone,
-          "Aucun article reconnu. Format attendu : *Nom, Prix*, un par ligne.\n\n_Exemple :_\nRobe, 5000\nSac, 12000\n\n💡 Tape AIDE si tu es perdu.",
-          phoneId);
-      }
-
-      await supabase.from('conversations').update({
-        step: 'ONBOARDING_LOGO',
-        data: { ...conv.data, catalog_items: items }
-      }).eq('phone_number', phone);
-
-      let confirmMsg = `✅ *${items.length} article(s) enregistré(s)*.`;
-      if (invalidLines.length > 0) {
-        confirmMsg += `\n⚠️ ${invalidLines.length} ligne(s) ignorée(s) (format non reconnu).`;
-      }
-      confirmMsg += `\n\n📷 Une dernière chose, si tu veux : envoie une photo de ton logo.\n\nOu écris *PASSER*, tu pourras l'ajouter n'importe quand.`;
-
-      return await envoyerTexte(phone, confirmMsg, phoneId);
-    }
-
-    if (conv.step === 'ONBOARDING_LOGO') {
-      let logoUrl = null;
-
-      if (imageId) {
-        try {
-          const mediaInfo = await axios.get(`https://graph.facebook.com/v18.0/${imageId}`,
-            { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}` } });
-          const mediaRes = await axios.get(mediaInfo.data.url,
-            { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}` }, responseType: 'arraybuffer' });
-          logoUrl = await sauvegarderLogo(phone, Buffer.from(mediaRes.data), mediaInfo.data.mime_type);
-        } catch (err) {
-          console.error("Erreur logo onboarding:", err.response?.data || err.message);
-        }
-      } else if (!text || text.trim().toLowerCase() !== 'passer') {
-        return await envoyerTexte(phone, "Envoie une photo, ou écris *PASSER*.", phoneId);
-      }
-
-      // ⬇️ Finalisation : tout s'écrit d'un coup, maintenant que l'inscription est complète
+      // Inscription immédiate : le vendeur est créé et approuvé tout de suite, sans attente admin.
       await supabase.from('users').insert([{
         phone_number: phone,
         first_name: conv.data.first_name,
-        shop_name: conv.data.shop_name,
-        logo_url: logoUrl,
+        shop_name: text.trim(),
+        logo_url: null,
         is_approved: false,
         receipt_quota: 0,
         referred_by: conv.data.referred_by || null
       }]);
-
-      if (conv.data.catalog_items && conv.data.catalog_items.length > 0) {
-        const rows = conv.data.catalog_items.map(it => ({ user_phone: phone, name: it.name, price: it.price }));
-        await supabase.from('products').insert(rows);
-      }
-
       await supabase.from('conversations').delete().eq('phone_number', phone);
-      return await envoyerTexte(phone,
-        logoUrl ? `✅ C'est fait, ${conv.data.shop_name} est enregistrée ! On valide ton compte très vite. On est ensemble 🤝`
-                : `✅ C'est fait, ${conv.data.shop_name} est enregistrée ! On valide ton compte très vite. On est ensemble 🤝`,
-        phoneId);
+
+      await approuverVendeur(phone, QUOTA_DEFAUT_APPROBATION, phoneId);
+      return;
     }
 
     // Cas de repli : conv existe mais avec un step inconnu — on relance proprement
