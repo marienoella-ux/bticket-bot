@@ -11,6 +11,7 @@ const QUOTA_DEFAUT_APPROBATION = 15;
 const REFERRAL_BONUS_PARRAIN = 10;
 const REFERRAL_BONUS_FILLEUL = 5;
 const BOT_WHATSAPP_NUMBER = "237678107193"; // format E.164 sans le +
+const MESSAGE_COMPTE_SUSPENDU = "Ton compte est suspendu. Contacte-nous si tu penses que c'est une erreur.";
 
 // Packs de recharge pawaPay — crédits fixes par pack (TARIF_REF_FCFA reste utilisé par le flux manuel existant)
 const PAWAPAY_PACKS = [
@@ -1140,6 +1141,13 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
 // 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4, HD, footer fixe en bas
 async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
   try {
+    // Défense en profondeur : relit is_approved en base au moment même de la génération, indépendamment
+    // du contrôle déjà fait en amont dans traiterMessageEntrant (ferme la fenêtre entre les deux).
+    const { data: userActuel } = await supabase.from('users').select('is_approved').eq('phone_number', user.phone_number).single();
+    if (!userActuel || !userActuel.is_approved) {
+      return await envoyerTexte(phone, MESSAGE_COMPTE_SUSPENDU, phoneId);
+    }
+
     if (!user.receipt_quota || user.receipt_quota <= 0) {
       return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
     }
@@ -1684,6 +1692,13 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
   let { data: user } = await supabase.from('users').select('*').eq('phone_number', phone).single();
   const { data: conv } = await supabase.from('conversations').select('*').eq('phone_number', phone).single();
 
+  // Contrôle is_approved tout en haut, avant tout traitement (texte, bouton, liste, image) et avant tout
+  // bloc conv.step ou le Mode Express : un compte bloqué ne doit jamais atteindre une autre logique,
+  // quel que soit son état de conversation.
+  if (user && !user.is_approved) {
+    return await envoyerTexte(phone, MESSAGE_COMPTE_SUSPENDU, phoneId);
+  }
+
   // --- Détection du lien de parrainage, AVANT toute autre logique ---
   const parrainMatch = text && text.match(/^PARRAIN\s+(\d{8,15})/i);
   if (parrainMatch) {
@@ -1756,10 +1771,6 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
     // Cas de repli : conv existe mais avec un step inconnu (ou données incomplètes) — on relance proprement
     await supabase.from('conversations').delete().eq('phone_number', phone);
     return await envoyerTexte(phone, "Bienvenue sur *B-Ticket* ! 🧾\n\nC'est quoi ton prénom ?", phoneId);
-  }
-
-  if (!user.is_approved) {
-    return await envoyerTexte(phone, "Ton compte est suspendu. Contacte-nous si tu penses que c'est une erreur.", phoneId);
   }
 
   if (text && text.toLowerCase().trim() === 'logo') {
