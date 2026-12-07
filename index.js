@@ -1096,6 +1096,43 @@ async function envoyerListeAttente(phone, phoneId) {
   }
 }
 
+// Approuve un compte vendeur en attente (quota de bienvenue = baseQuota + bonus filleul si parrainé),
+// envoie congrats_approved puis guide_usage, et crédite le parrain (+REFERRAL_BONUS_PARRAIN) le cas échéant.
+// Idempotent : renvoie null sans rien faire si le compte est déjà approuvé ou introuvable — empêche tout
+// double-crédit si le bouton ATTENTE et la commande VALIDER sont utilisés pour le même vendeur.
+async function approuverVendeur(targetPhone, baseQuota, phoneId) {
+  const { data: targetUser } = await supabase.from('users').select('*').eq('phone_number', targetPhone).single();
+  if (!targetUser || targetUser.is_approved) return null;
+
+  const now = new Date();
+  const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const referrerPhone = targetUser.referred_by;
+  const welcomeQuota = baseQuota + (referrerPhone ? REFERRAL_BONUS_FILLEUL : 0);
+
+  await supabase.from('users').update({
+    is_approved: true,
+    receipt_quota: welcomeQuota,
+    last_free_credit_month: currentMonth
+  }).eq('phone_number', targetPhone);
+
+  targetUser.receipt_quota = welcomeQuota;
+  await envoyerTexte(targetPhone, t(targetUser, 'congrats_approved').replace('{quota}', welcomeQuota), phoneId);
+  await envoyerTexte(targetPhone, t(targetUser, 'guide_usage'), phoneId);
+
+  if (referrerPhone) {
+    const { data: referrer } = await supabase.from('users').select('*').eq('phone_number', referrerPhone).single();
+    if (referrer) {
+      const newReferrerQuota = (referrer.receipt_quota || 0) + REFERRAL_BONUS_PARRAIN;
+      await supabase.from('users').update({ receipt_quota: newReferrerQuota }).eq('phone_number', referrerPhone);
+      await envoyerTexte(referrerPhone,
+        `🎉 ${targetUser.shop_name} a rejoint B-Ticket grâce à toi ! +${REFERRAL_BONUS_PARRAIN} reçus offerts, nouveau solde : ${newReferrerQuota}. On est ensemble 🤝`,
+        phoneId);
+    }
+  }
+
+  return { welcomeQuota, referrerPhone };
+}
+
 // 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4, HD, footer fixe en bas
 async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
   try {
@@ -1448,38 +1485,12 @@ async function traiterMessageEntrant(phone, text, interactiveId, phoneId, imageI
   if (phone === ADMIN_PHONE) {
 if (interactiveId && interactiveId.startsWith('approve_')) {
   const targetPhone = interactiveId.replace('approve_', '');
-  const now = new Date();
-  const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const { data: pendingUser } = await supabase.from('users').select('*').eq('phone_number', targetPhone).single();
-  const referrerPhone = pendingUser?.referred_by;
-
-  let welcomeQuota = QUOTA_DEFAUT_APPROBATION;
-  if (referrerPhone) welcomeQuota += REFERRAL_BONUS_FILLEUL;
-
-  await supabase.from('users').update({
-    is_approved: true,
-    receipt_quota: welcomeQuota,
-    last_free_credit_month: currentMonth
-  }).eq('phone_number', targetPhone);
-      const { data: targetUser } = await supabase.from('users').select('*').eq('phone_number', targetPhone).single();
-      if (targetUser) {
-        await envoyerTexte(targetPhone, t(targetUser, 'congrats_approved').replace('{quota}', welcomeQuota), phoneId);
-        await envoyerTexte(targetPhone, t(targetUser, 'guide_usage'), phoneId);
-      }
-
-      if (referrerPhone) {
-        const { data: referrer } = await supabase.from('users').select('*').eq('phone_number', referrerPhone).single();
-        if (referrer) {
-          const newReferrerQuota = (referrer.receipt_quota || 0) + REFERRAL_BONUS_PARRAIN;
-          await supabase.from('users').update({ receipt_quota: newReferrerQuota }).eq('phone_number', referrerPhone);
-          await envoyerTexte(referrerPhone,
-            `🎉 ${targetUser.shop_name} a rejoint B-Ticket grâce à toi ! +${REFERRAL_BONUS_PARRAIN} reçus offerts, nouveau solde : ${newReferrerQuota}. On est ensemble 🤝`,
-            phoneId);
-        }
-      }
-
-      return await envoyerTexte(phone, `✅ ${targetPhone} validé avec ${welcomeQuota} reçus.${referrerPhone ? ' Parrain récompensé.' : ''}`, phoneId);
-    }
+  const resultat = await approuverVendeur(targetPhone, QUOTA_DEFAUT_APPROBATION, phoneId);
+  if (!resultat) {
+    return await envoyerTexte(phone, `⚠️ ${targetPhone} déjà approuvé ou introuvable.`, phoneId);
+  }
+  return await envoyerTexte(phone, `✅ ${targetPhone} validé avec ${resultat.welcomeQuota} reçus.${resultat.referrerPhone ? ' Parrain récompensé.' : ''}`, phoneId);
+}
 
     if (interactiveId && interactiveId.startsWith('recharge_')) {
       const reqId = interactiveId.replace('recharge_', '');
@@ -1588,11 +1599,11 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
         const targetPhone = parts[1].replace(/[^0-9]/g, '');
         const quota = parseInt(parts[2], 10);
         if (!isNaN(quota)) {
-          await supabase.from('users').update({ is_approved: true, receipt_quota: quota }).eq('phone_number', targetPhone);
-          const { data: targetUser } = await supabase.from('users').select('*').eq('phone_number', targetPhone).single();
-          const approvedText = t(targetUser, 'congrats_approved').replace('{quota}', quota);
-          await envoyerTexte(targetPhone, approvedText, phoneId);
-          return await envoyerTexte(phone, `✅ Compte ${targetPhone} approuvé avec ${quota} reçus.`, phoneId);
+          const resultat = await approuverVendeur(targetPhone, quota, phoneId);
+          if (!resultat) {
+            return await envoyerTexte(phone, `⚠️ ${targetPhone} déjà approuvé ou introuvable.`, phoneId);
+          }
+          return await envoyerTexte(phone, `✅ Compte ${targetPhone} approuvé avec ${resultat.welcomeQuota} reçus.${resultat.referrerPhone ? ' Parrain récompensé.' : ''}`, phoneId);
         }
       }
     }
