@@ -48,6 +48,7 @@ const PAWAPAY_BASE_URL = process.env.PAWAPAY_BASE_URL;
 const PAWAPAY_ENABLED = process.env.PAWAPAY_ENABLED === 'true';
 const PAWAPAY_CALLBACK_SECRET = process.env.PAWAPAY_CALLBACK_SECRET;
 const PAWAPAY_ORANGE_ENABLED = process.env.PAWAPAY_ORANGE_ENABLED === 'true'; // Orange Money pawaPay pas encore actif en prod (seul MTN l'est) ; défaut false si absente
+const ORANGE_MERCHANT_CODE = process.env.ORANGE_MERCHANT_CODE || ''; // code marchand pour la recharge manuelle ; si absent, aucune option de paiement manuel n'est affichée
 
 // --- INITIALISATION SUPABASE ---
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -677,13 +678,14 @@ const PAWAPAY_NOM_AFFICHAGE_OPERATEUR = { MTN: 'MTN', ORANGE: 'Orange' };
 // manuelle existante (code marchand) ou MTN, sans jamais lancer de dépôt pawaPay pour Orange.
 async function refuserOrangeIndisponiblePawaPay(phone, phoneId) {
   await envoyerTexte(phone,
-    `Le paiement automatique Orange Money n'est pas encore disponible pour l'instant.\n\n` +
-    `Tu peux :\n` +
-    `• Payer avec *MTN Mobile Money* : tape *RECHARGE* puis choisis MTN.\n` +
-    `• Payer manuellement : paie au code marchand Orange Money *[ton code]*, puis réponds avec *Nom du payeur, Montant*.\n` +
-    `_Exemple :_ Jean Mballa, 5000`,
+    `Le paiement automatique par Orange Money n'est pas encore disponible.\n` +
+    `Pour recharger maintenant, utilise un numéro MTN Mobile Money (le tien ou celui d'un proche) :\n` +
+    `1. Tape RECHARGE\n` +
+    `2. Choisis ton pack\n` +
+    `3. Touche « Un autre numéro » et écris le numéro MTN\n` +
+    `Orange Money arrive bientôt.`,
     phoneId);
-  return await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_RECHARGE_PROOF' });
+  return await supabase.from('conversations').delete().eq('phone_number', phone);
 }
 
 // Une fois le numéro payeur connu (numéro WhatsApp du vendeur ou numéro saisi), prédit l'opérateur sur CE numéro.
@@ -1995,9 +1997,15 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
       return;
     }
 
+    if (!ORANGE_MERCHANT_CODE) {
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      await envoyerTexte(phone, "La recharge est momentanément indisponible. Réessaie un peu plus tard.", phoneId);
+      return;
+    }
+
     await envoyerTexte(phone,
       `💳 *Recharger ton compte*\n\n` +
-      `1️⃣ Paie au code marchand Orange Money : *[ton code]*\n` +
+      `1️⃣ Paie au code marchand Orange Money : *${ORANGE_MERCHANT_CODE}*\n` +
       `2️⃣ Réponds avec : *Nom du payeur, Montant*\n` +
       `_Exemple :_ Jean Mballa, 5000\n\n` +
       `Ta demande sera traitée rapidement.`,
