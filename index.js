@@ -1138,9 +1138,23 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
   await approuverVendeur(phone, QUOTA_DEFAUT_APPROBATION, phoneId);
 
   if (ADMIN_PHONE) {
-    await envoyerTexte(ADMIN_PHONE,
-      `Nouveau vendeur : ${shopName} (${masquerNumeroPawaPay(phone)})${referredBy ? ', parrainé' : ''}.`,
-      phoneId);
+    try {
+      await axios.post(
+        `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+        {
+          messaging_product: 'whatsapp', recipient_type: 'individual', to: ADMIN_PHONE,
+          type: 'interactive',
+          interactive: {
+            type: 'button',
+            body: { text: `Nouveau vendeur : ${shopName} (${masquerNumeroPawaPay(phone)})${referredBy ? ', parrainé' : ''}.` },
+            action: { buttons: [{ type: 'reply', reply: { id: `block_${phone}`, title: 'Bloquer' } }] }
+          }
+        },
+        { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+      );
+    } catch (err) {
+      console.error("Erreur notification nouveau vendeur:", err.response ? err.response.data : err.message);
+    }
   }
 }
 
@@ -1526,6 +1540,12 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
   return await envoyerTexte(phone, `✅ ${targetPhone} validé avec ${resultat.welcomeQuota} reçus.`, phoneId);
 }
 
+    if (interactiveId && interactiveId.startsWith('block_')) {
+      const targetPhone = interactiveId.replace('block_', '');
+      await supabase.from('users').update({ is_approved: false }).eq('phone_number', targetPhone);
+      return await envoyerTexte(phone, `🚫 Compte ${targetPhone} bloqué.`, phoneId);
+    }
+
     if (interactiveId && interactiveId.startsWith('recharge_')) {
       const reqId = interactiveId.replace('recharge_', '');
       const { data: reqData } = await supabase.from('recharge_requests').select('*').eq('id', reqId).single();
@@ -1593,7 +1613,8 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
         `• *ATTENTE* : Voir les comptes non approuvés.\n` +
         `• *CREDITS* : Distribuer les 15 reçus gratuits du mois.\n` + 
         `• *VALIDER <numéro> <quota>* : Approuver un compte.\n` +
-        `• *RECHARGE <numéro> <quota>* : Ajouter des reçus.`;
+        `• *RECHARGE <numéro> <quota>* : Ajouter des reçus.\n` +
+        `• *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : Suspendre / réactiver un compte.`;
 
       return await envoyerTexte(phone, adminMsg, phoneId);
     }
