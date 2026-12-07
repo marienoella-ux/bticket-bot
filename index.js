@@ -2151,6 +2151,12 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
       phoneId);
   }
 
+  // Panier catalogue en cours (CART_ACTIVE) : ne jamais basculer en Mode Express ni effacer la conversation
+  if (conv && conv.step === 'CART_ACTIVE' && text && text.includes(',')) {
+    await envoyerTexte(phone, "Tu as une vente en cours. Termine-la ou annule-la avec les boutons.", phoneId);
+    return await envoyerBoutonsCart(phone, conv.data.items, phoneId);
+  }
+
   // ------------------------------------------
   // GESTION DU MODE EXPRESS MULTI-ARTICLES (SÉPARATEUR VIRGULE)
   // ------------------------------------------
