@@ -1626,11 +1626,6 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       }
     }
   }
-    if (text && text.toLowerCase().trim() === 'logo') {
-    await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_LOGO' });
-    return await envoyerTexte(phone, "📷 Envoie une photo de ton logo (idéalement carrée).", phoneId);
-  }
-
   // ------------------------------------------
   // CHARGEMENT PROFIL UTILISATEUR + CONVERSATION
   // ------------------------------------------
@@ -1796,6 +1791,11 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
 
   if (!user.is_approved) {
     return await envoyerTexte(phone, "⏳ Ton compte est en attente d'approbation par l'administrateur. Merci de patienter !", phoneId);
+  }
+
+  if (text && text.toLowerCase().trim() === 'logo') {
+    await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_LOGO' });
+    return await envoyerTexte(phone, "📷 Envoie une photo de ton logo (idéalement carrée).", phoneId);
   }
 
   // ------------------------------------------
@@ -2047,6 +2047,18 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
     return await envoyerBoutonsCart(phone, items, phoneId);
   }
+    // ------------------------------------------
+  // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER sort de l'étape, sinon on attend une photo
+  // ------------------------------------------
+  if (conv && conv.step === 'AWAITING_LOGO' && text) {
+    if (text.trim().toLowerCase() === 'passer') {
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      await envoyerTexte(phone, "D'accord, tu pourras ajouter ton logo plus tard avec LOGO.", phoneId);
+      return await envoyerMenuPrincipal(phone, user, phoneId);
+    }
+    return await envoyerTexte(phone, "Envoie une photo, ou écris PASSER.", phoneId);
+  }
+
     // ------------------------------------------
   // SAISIE DU NOM DU CLIENT DEPUIS LE MODE CLASSIQUE
   // ------------------------------------------
