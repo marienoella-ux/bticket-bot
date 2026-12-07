@@ -104,6 +104,8 @@ const translations = {
       "_Example:_ Bag of rice, 2, 30000\n" +
       "Your receipt arrives in seconds.\n\n" +
       "_Prefer picking from your catalog? Type_ *MENU*.\n\n" +
+      "To add your items, type *CATALOG*.\n" +
+      "To add your logo, type *LOGO*.\n\n" +
       "*To manage your account:*\n" +
       "LOGO — add your logo to receipts\n" +
       "RECHARGE — top up your balance\n" +
@@ -1992,7 +1994,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     const lien = `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${user.phone_number}`;
 
     await envoyerTexte(phone,
-      `🤝 *Ton parrainage*\n\n👥 Déjà parrainés : *${filleuls || 0}*\n🎁 +${REFERRAL_BONUS_PARRAIN} reçus par inscription validée\n\n👇 Transfère le message suivant :`,
+      `🤝 *Ton parrainage*\n\n👥 Déjà parrainés : *${filleuls || 0}*\n🎁 +${REFERRAL_BONUS_PARRAIN} reçus dès le premier reçu généré par ton filleul\n\n👇 Transfère le message suivant :`,
       phoneId);
 
     return await envoyerTexte(phone,
