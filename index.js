@@ -364,27 +364,6 @@ async function executerCreditsMensuels(currentMonth, phones) {
 
 // 4. Demander le nom du client
 async function envoyerDemandeClient(phone, user, conv, phoneId) {
-  const { data: recentSales } = await supabase
-    .from('sales')
-    .select('client_name')
-    .eq('user_id', user.phone_number)
-    .neq('client_name', 'Client Comptoir')
-    .order('created_at', { ascending: false })
-    .limit(30);
-
-  const frequents = [...new Set((recentSales || []).map(s => s.client_name))].slice(0, 2);
-
-  const buttons = frequents.map((name, i) => ({
-    type: 'reply',
-    reply: { id: `client_recent_${i}`, title: name.substring(0, 20) }
-  }));
-  buttons.push({ type: 'reply', reply: { id: 'btn_client_default', title: '👤 Client Comptoir' } });
-
-  if (frequents.length > 0) {
-    await supabase.from('conversations').update({ data: { ...conv.data, frequents } }).eq('phone_number', phone);
-  }
-
-
   try {
     await axios.post(
       `https://graph.facebook.com/v18.0/${phoneId}/messages`,
@@ -395,8 +374,8 @@ async function envoyerDemandeClient(phone, user, conv, phoneId) {
         type: 'interactive',
         interactive: {
           type: 'button',
-          body: { text: "👤 *Le reçu est pour qui ?*\n\nChoisis un client récent, ou tape directement son nom." },
-          action: { buttons }
+          body: { text: "Dernière étape. À quel nom est ce reçu ? Écris le nom de ton client, ou appuie sur Passer." },
+          action: { buttons: [{ type: 'reply', reply: { id: 'btn_client_default', title: 'Passer' } }] }
         }
       },
       { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
