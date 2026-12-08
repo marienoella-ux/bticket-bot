@@ -850,7 +850,6 @@ async function traiterDepotFinalise(depositId) {
   const statutReel = verif.data.status;
 
   if (statutReel === 'COMPLETED') {
-    pawapaySuiviReconciliation.delete(depositId);
     pawapayDernierStatutLogue.delete(depositId);
     const { data: nouveauSolde, error } = await supabase.rpc('credit_recharge', { p_deposit_id: depositId });
 
@@ -867,7 +866,6 @@ async function traiterDepotFinalise(depositId) {
       WHATSAPP_PHONE_NUMBER_ID
     );
   } else if (statutReel === 'FAILED') {
-    pawapaySuiviReconciliation.delete(depositId);
     pawapayDernierStatutLogue.delete(depositId);
     const statutOrigine = paiement.status;
     const { data: maj } = await supabase
@@ -899,11 +897,6 @@ const PAWAPAY_NOT_FOUND_TIMEOUT_MS = 30 * 60 * 1000;
 const PAWAPAY_RECONCILIATION_RECHECK_MS = 20 * 60 * 1000; // rythme lent (15-30 min) pour un dépôt déjà vu en IN_RECONCILIATION
 const PAWAPAY_RECONCILIATION_EXPIRE_MS = 48 * 60 * 60 * 1000;
 
-// Suivi en mémoire (par depositId) des dépôts en IN_RECONCILIATION : sert à ralentir leur relecture et à
-// n'envoyer les messages vendeur/admin qu'une seule fois. Se réinitialise si le process redémarre — sans
-// incidence sur le statut réel en base, seulement sur le rythme de relecture et un éventuel message renvoyé.
-const pawapaySuiviReconciliation = new Map();
-
 async function verifierPaiementsPawapayEnAttente() {
   if (!PAWAPAY_ENABLED) return;
 
@@ -915,15 +908,14 @@ async function verifierPaiementsPawapayEnAttente() {
     .lt('created_at', seuilRecheck);
 
   for (const paiement of (enAttente || [])) {
-    const suivi = pawapaySuiviReconciliation.get(paiement.deposit_id);
-    if (suivi && (Date.now() - suivi.dernierCheck) < PAWAPAY_RECONCILIATION_RECHECK_MS) {
+    if (paiement.last_checked_at && (Date.now() - new Date(paiement.last_checked_at).getTime()) < PAWAPAY_RECONCILIATION_RECHECK_MS) {
       continue; // déjà vu en IN_RECONCILIATION récemment : rythme lent, pas de nouvel appel pawaPay ce tick
     }
 
     const statutReel = await traiterDepotFinalise(paiement.deposit_id);
+    await supabase.from('recharge_payments').update({ last_checked_at: new Date().toISOString() }).eq('deposit_id', paiement.deposit_id);
 
     if (statutReel === 'NOT_FOUND') {
-      pawapaySuiviReconciliation.delete(paiement.deposit_id);
       const tropVieuxNotFound = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_NOT_FOUND_TIMEOUT_MS;
       if (tropVieuxNotFound) {
         await supabase.from('recharge_payments').update({ status: 'failed' }).eq('deposit_id', paiement.deposit_id).eq('status', 'pending');
@@ -942,8 +934,6 @@ async function verifierPaiementsPawapayEnAttente() {
           .eq('status', 'pending')
           .select();
 
-        pawapaySuiviReconciliation.delete(paiement.deposit_id);
-
         if (maj && maj.length > 0) {
           await envoyerTexte(
             paiement.phone_number,
@@ -954,32 +944,40 @@ async function verifierPaiementsPawapayEnAttente() {
         continue;
       }
 
-      const dejaVu = suivi || { vendeurPrevenu: false, adminPrevenu: false };
+      const { data: majVendeurNotif } = await supabase
+        .from('recharge_payments')
+        .update({ vendor_notified_at: new Date().toISOString() })
+        .eq('deposit_id', paiement.deposit_id)
+        .is('vendor_notified_at', null)
+        .select();
 
-      if (!dejaVu.vendeurPrevenu) {
+      if (majVendeurNotif && majVendeurNotif.length > 0) {
         await envoyerTexte(
           paiement.phone_number,
           "Ton paiement est en cours de vérification, on revient vers toi.",
           WHATSAPP_PHONE_NUMBER_ID
         );
       }
-      if (!dejaVu.adminPrevenu && ADMIN_PHONE) {
-        await envoyerTexte(
-          ADMIN_PHONE,
-          `⚠️ Paiement pawaPay en vérification prolongée (IN_RECONCILIATION) — depositId ${paiement.deposit_id}, vendeur ${masquerNumeroPawaPay(paiement.phone_number)}.`,
-          WHATSAPP_PHONE_NUMBER_ID
-        );
+
+      if (ADMIN_PHONE) {
+        const { data: majAdminNotif } = await supabase
+          .from('recharge_payments')
+          .update({ admin_notified_at: new Date().toISOString() })
+          .eq('deposit_id', paiement.deposit_id)
+          .is('admin_notified_at', null)
+          .select();
+
+        if (majAdminNotif && majAdminNotif.length > 0) {
+          await envoyerTexte(
+            ADMIN_PHONE,
+            `⚠️ Paiement pawaPay en vérification prolongée (IN_RECONCILIATION) — depositId ${paiement.deposit_id}, vendeur ${masquerNumeroPawaPay(paiement.phone_number)}.`,
+            WHATSAPP_PHONE_NUMBER_ID
+          );
+        }
       }
 
-      pawapaySuiviReconciliation.set(paiement.deposit_id, {
-        dernierCheck: Date.now(),
-        vendeurPrevenu: true,
-        adminPrevenu: true
-      });
       continue;
     }
-
-    pawapaySuiviReconciliation.delete(paiement.deposit_id);
 
     if (statutReel === 'PROCESSING' || statutReel === 'ACCEPTED') continue; // pawaPay traite encore, ne pas expirer
 
