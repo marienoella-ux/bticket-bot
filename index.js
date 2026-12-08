@@ -65,10 +65,6 @@ const translations = {
     welcome: "Salut {name} ! 👋\n\nChoisis une option ci-dessous, ou vends directement en Express.",
     express_prompt: "⚡ *Mode Express*\n\n`Nom du produit, Quantité, Prix total`\n\n_Exemple :_ Sac de riz, 2, 30000",
     quota_warning: "⚠️ {name}, ton solde est à *0 reçu*.\n\nEnvoie *RECHARGE* pour continuer.",
-    btn_catalog: "Mon catalogue",
-    btn_sales: "Mes ventes",
-    btn_help: "❓ Aide",
-    welcome_new: "Bienvenue sur B-Ticket Express {name} !\n\nTon compte est en cours d'activation par notre équipe administrative. Tu recevras une notification très rapidement.",
     congrats_approved: "Bienvenue {name} ! Ton compte B-Ticket est prêt.\nTu as *{quota} reçus offerts* pour démarrer. On est ensemble.",
     recharge_success: "💳 *Recharge confirmée {name} !*\n\n+{quota} reçus\nNouveau solde : *{total} reçus*",
     guide_usage: "*Ta première vente en 10 secondes*\n" +
@@ -89,10 +85,6 @@ const translations = {
     welcome: "Welcome {name}! Choose an option below or send a message in Express format (e.g., Product, 2, 5000).",
     express_prompt: "*Express Mode*: Send your items directly using the format:\n`Product name, Quantity, Total price`\n\nExample:\n*Bag of rice, 2, 30000*",
     quota_warning: "{name}, your receipt quota is exhausted (0 remaining). Please top up your account.",
-    btn_catalog: "My catalog",
-    btn_sales: "My sales",
-    btn_help: "❓ Help",
-    welcome_new: "Welcome to B-Ticket Express {name}!\n\nYour account is being activated by our team. You will receive a notification shortly.",
     congrats_approved: "Welcome {name}! Your B-Ticket account is ready.\nYou have *{quota} free receipts* to get started. We're in this together.",
     recharge_success: "{name} Your account has been topped up with {quota} receipts! New balance: {total} receipts.",
     // In translations.fr, next to congrats_approved
@@ -1908,7 +1900,6 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
     }
 
     if (interactiveId === 'btn_add_more') {
-      await supabase.from('conversations').upsert({ phone_number: phone, step: 'BUILDING_CART', data: conv ? conv.data : { items: [] } });
       return await ouvrirCatalogueVendeur(phone, user, conv, phoneId);
     }
 
@@ -1916,16 +1907,6 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       if (conv && conv.data && conv.data.items && conv.data.items.length > 0) {
         await supabase.from('conversations').upsert({ phone_number: phone, step: 'ASK_CLIENT_NAME', data: conv.data });
         return await envoyerDemandeClient(phone, user, conv, phoneId);
-      }
-    }
-
-    if (interactiveId === 'client_recent_0' || interactiveId === 'client_recent_1') {
-      if (conv && conv.step === 'ASK_CLIENT_NAME') {
-        const idx = interactiveId === 'client_recent_0' ? 0 : 1;
-        const clientName = conv.data.frequents ? conv.data.frequents[idx] : null;
-        if (clientName) {
-          return await afficherRecuEbauche(phone, user, conv.data.items, clientName, phoneId);
-        }
       }
     }
 
