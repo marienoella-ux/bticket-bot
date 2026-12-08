@@ -1530,7 +1530,10 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
 
     if (interactiveId && interactiveId.startsWith('block_')) {
       const targetPhone = interactiveId.replace('block_', '');
-      await supabase.from('users').update({ is_approved: false }).eq('phone_number', targetPhone);
+      const { data: maj } = await supabase.from('users').update({ is_approved: false }).eq('phone_number', targetPhone).select();
+      if (!maj || maj.length === 0) {
+        return await envoyerTexte(phone, "Aucun vendeur trouvé avec ce numéro.", phoneId);
+      }
       return await envoyerTexte(phone, `🚫 Compte ${targetPhone} bloqué.`, phoneId);
     }
 
@@ -1673,7 +1676,10 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       const parts = text.split(' ');
       if (parts.length >= 2) {
         const targetPhone = parts[1].replace(/[^0-9]/g, '');
-        await supabase.from('users').update({ is_approved: false }).eq('phone_number', targetPhone);
+        const { data: maj } = await supabase.from('users').update({ is_approved: false }).eq('phone_number', targetPhone).select();
+        if (!maj || maj.length === 0) {
+          return await envoyerTexte(phone, "Aucun vendeur trouvé avec ce numéro.", phoneId);
+        }
         return await envoyerTexte(phone, `🚫 Compte ${targetPhone} bloqué.`, phoneId);
       }
     }
@@ -1682,7 +1688,10 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       const parts = text.split(' ');
       if (parts.length >= 2) {
         const targetPhone = parts[1].replace(/[^0-9]/g, '');
-        await supabase.from('users').update({ is_approved: true }).eq('phone_number', targetPhone);
+        const { data: maj } = await supabase.from('users').update({ is_approved: true }).eq('phone_number', targetPhone).select();
+        if (!maj || maj.length === 0) {
+          return await envoyerTexte(phone, "Aucun vendeur trouvé avec ce numéro.", phoneId);
+        }
         return await envoyerTexte(phone, `✅ Compte ${targetPhone} débloqué.`, phoneId);
       }
     }
