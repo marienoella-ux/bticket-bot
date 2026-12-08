@@ -1233,8 +1233,14 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     const footerLineY = height - FOOTER_RESERVE;
     const footerTextY = footerLineY + 44;
 
-    const canvas = createCanvas(width, height);
+    // Rendu à 2x (canvas doublé, tout mis à l'échelle via ctx.scale) pour un rendu net sur téléphone —
+    // toutes les coordonnées ci-dessous restent exprimées dans l'espace logique (width x height).
+    const RENDER_SCALE = 2;
+    const canvas = createCanvas(width * RENDER_SCALE, height * RENDER_SCALE);
     const ctx = canvas.getContext('2d');
+    ctx.scale(RENDER_SCALE, RENDER_SCALE);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     // Fond global
     ctx.fillStyle = fondPage;
@@ -1268,12 +1274,14 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       ctx.stroke();
 
       ctx.save();
-      drawRoundRect(ctx, padX + 8, headerTopY + 8, boxSize - 16, boxSize - 16, 10);
+      const boxInner = boxSize - 16;
+      drawRoundRect(ctx, padX + 8, headerTopY + 8, boxInner, boxInner, 10);
       ctx.clip();
-      const scale = Math.max((boxSize - 16) / logoImg.width, (boxSize - 16) / logoImg.height);
+      // Proportions conservées, sans jamais agrandir au-delà de la taille d'origine du logo (évite le flou).
+      const scale = Math.min(boxInner / logoImg.width, boxInner / logoImg.height, 1);
       const lw = logoImg.width * scale;
       const lh = logoImg.height * scale;
-      ctx.drawImage(logoImg, padX + 8 + (boxSize - 16 - lw) / 2, headerTopY + 8 + (boxSize - 16 - lh) / 2, lw, lh);
+      ctx.drawImage(logoImg, padX + 8 + (boxInner - lw) / 2, headerTopY + 8 + (boxInner - lh) / 2, lw, lh);
       ctx.restore();
 
       textStartX = padX + boxSize + 24;
