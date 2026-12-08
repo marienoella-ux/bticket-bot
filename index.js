@@ -700,7 +700,6 @@ async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
             action: {
               buttons: [
                 { type: 'reply', reply: { id: 'pawapay_confirm', title: 'Confirmer' } },
-                { type: 'reply', reply: { id: 'pawapay_change_number', title: 'Changer de numéro' } },
                 { type: 'reply', reply: { id: 'pawapay_cancel', title: 'Annuler' } }
               ]
             }
@@ -1991,13 +1990,6 @@ if ((interactiveId === 'pawapay_payer_self' || interactiveId === 'pawapay_payer_
 if (interactiveId === 'pawapay_cancel' && PAWAPAY_ENABLED) {
   await supabase.from('conversations').delete().eq('phone_number', phone);
   return await envoyerMenuPrincipal(phone, user, phoneId);
-}
-
-if (interactiveId === 'pawapay_change_number' && PAWAPAY_ENABLED) {
-  if (conv && conv.step === 'PAWAPAY_CONFIRM_DEPOSIT' && conv.data && conv.data.pack) {
-    await demanderNumeroPayeurPawaPay(phone, phoneId, conv.data.pack);
-    return;
-  }
 }
 
 if (interactiveId === 'pawapay_confirm' && PAWAPAY_ENABLED) {
