@@ -12,6 +12,18 @@ const REFERRAL_BONUS_PARRAIN = 10;
 const REFERRAL_BONUS_FILLEUL = 5;
 const BOT_WHATSAPP_NUMBER = "237678107193"; // format E.164 sans le +
 
+// Packs de recharge pawaPay — crédits fixes par pack (TARIF_REF_FCFA reste utilisé par le flux manuel existant)
+const PAWAPAY_PACKS = [
+  { credits: 20, amount: 800 },
+  { credits: 60, amount: 2100 },
+  { credits: 150, amount: 4500 },
+  { credits: 500, amount: 12500 }
+];
+const PAWAPAY_PROVIDERS = { MTN: 'MTN_MOMO_CMR', ORANGE: 'ORANGE_CMR' };
+const PAWAPAY_CURRENCY = 'XAF';
+// Délai au-delà duquel on abandonne (expired) un paiement toujours pending sans statut final
+const PAWAPAY_EXPIRE_AFTER_MS = 20 * 60 * 1000;
+
 const app = express();
 
 // Interception du body brut (raw) pour la vérification HMAC de Meta
@@ -24,11 +36,20 @@ app.use(express.json({
 // --- VARIABLES D'ENVIRONNEMENT ---
 const PORT = process.env.PORT || 3000;
 const META_ACCESS_TOKEN = process.env.META_ACCESS_TOKEN;
+const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID; // nécessaire pour envoyer un message hors d'une réponse à un webhook entrant (callback pawaPay, filet de sécurité)
 const WEBHOOK_VERIFY_TOKEN = process.env.WEBHOOK_VERIFY_TOKEN;
 const APP_SECRET = process.env.APP_SECRET;
 const ADMIN_PHONE = process.env.ADMIN_PHONE ? process.env.ADMIN_PHONE.replace(/[^0-9]/g, '') : '';
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
+const PAWAPAY_API_TOKEN = process.env.PAWAPAY_API_TOKEN;
+const PAWAPAY_BASE_URL = process.env.PAWAPAY_BASE_URL;
+const PAWAPAY_ENABLED = process.env.PAWAPAY_ENABLED === 'true';
+const PAWAPAY_CALLBACK_SECRET = process.env.PAWAPAY_CALLBACK_SECRET;
+const PAWAPAY_ORANGE_ENABLED = process.env.PAWAPAY_ORANGE_ENABLED === 'true'; // Orange Money pawaPay pas encore actif en prod (seul MTN l'est) ; défaut false si absente
+const ORANGE_MERCHANT_CODE = process.env.ORANGE_MERCHANT_CODE || ''; // code marchand pour la recharge manuelle ; si absent, aucune option de paiement manuel n'est affichée
+const SUPPORT_CONTACT = process.env.SUPPORT_CONTACT || ''; // contact affiché à un compte suspendu ; si absent, cette ligne n'est pas affichée
+const MESSAGE_COMPTE_SUSPENDU = "Ton compte est suspendu." + (SUPPORT_CONTACT ? `\nSi tu penses que c'est une erreur, écris-nous : ${SUPPORT_CONTACT}` : '');
 
 // --- INITIALISATION SUPABASE ---
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -44,51 +65,41 @@ const translations = {
     welcome: "Salut {name} ! 👋\n\nChoisis une option ci-dessous, ou vends directement en Express.",
     express_prompt: "⚡ *Mode Express*\n\n`Nom du produit, Quantité, Prix total`\n\n_Exemple :_ Sac de riz, 2, 30000",
     quota_warning: "⚠️ {name}, ton solde est à *0 reçu*.\n\nEnvoie *RECHARGE* pour continuer.",
-    btn_catalog: "Mon catalogue",
-    btn_sales: "Mes ventes",
-    btn_help: "❓ Aide",
-    welcome_new: "Bienvenue sur B-Ticket Express {name} !\n\nTon compte est en cours d'activation par notre équipe administrative. Tu recevras une notification très rapidement.",
-    congrats_approved: "🎉 *Félicitations {name} !*\n\nTon compte B-Ticket est activé.\n💳 *{quota} reçus* offerts pour démarrer.\n\nOn est ensemble ! 🤝",
+    congrats_approved: "Bienvenue {name} ! Ton compte B-Ticket est prêt.\nTu as *{quota} reçus offerts* pour démarrer. On est ensemble.",
     recharge_success: "💳 *Recharge confirmée {name} !*\n\n+{quota} reçus\nNouveau solde : *{total} reçus*",
-    guide_usage: "📘 *Bienvenue dans B-Ticket !*\n\n" +
-      "👉 *À chaque vente, tape juste :*\n" +
-      "`Produit, Quantité, Prix`\n" +
-      "_Exemple :_ Sac de riz, 2, 30000\n" +
+    guide_usage: "*Ta première vente en 10 secondes*\n" +
+      "Écris : Produit, Quantité, Prix\n" +
+      "Exemple : Sac de riz, 2, 30000\n" +
       "Ton reçu arrive en quelques secondes.\n\n" +
-      "_Tu préfères choisir dans ton catalogue ? Tape_ *MENU*.\n\n" +
-      "*Pour gérer ton compte :*\n" +
-      "LOGO — ajouter ton logo aux reçus\n" +
-      "RECHARGE — recharger ton solde\n" +
-      "PARRAINAGE — invite et gagne des reçus\n" +
-      "LANGUE — changer la langue\n" +
-      "AIDE — revoir ce message\n\n" +
-      "🎁 *15 reçus offerts* chaque 1er du mois, en plus de ton solde."
+      "*Pour aller plus loin, tape*\n" +
+      "MENU : pour vendre depuis ton catalogue\n" +
+      "CATALOGUE : pour ajouter tes articles\n" +
+      "LOGO : pour mettre ton logo sur tes reçus\n" +
+      "RECHARGE : pour recharger ton solde\n" +
+      "PARRAINAGE : pour inviter et gagner des reçus\n" +
+      "AIDE : pour revoir ce message\n\n" +
+      "15 reçus offerts chaque 1er du mois."
   },
   en: {
     lang_changed: "Language changed to English 🇬🇧",
     welcome: "Welcome {name}! Choose an option below or send a message in Express format (e.g., Product, 2, 5000).",
     express_prompt: "*Express Mode*: Send your items directly using the format:\n`Product name, Quantity, Total price`\n\nExample:\n*Bag of rice, 2, 30000*",
     quota_warning: "{name}, your receipt quota is exhausted (0 remaining). Please top up your account.",
-    btn_catalog: "My catalog",
-    btn_sales: "My sales",
-    btn_help: "❓ Help",
-    welcome_new: "Welcome to B-Ticket Express {name}!\n\nYour account is being activated by our team. You will receive a notification shortly.",
-    congrats_approved: "🎉 Congratulations {name}! Your B-Ticket account has been approved with a quota of {quota} receipts.",
+    congrats_approved: "Welcome {name}! Your B-Ticket account is ready.\nYou have *{quota} free receipts* to get started. We're in this together.",
     recharge_success: "{name} Your account has been topped up with {quota} receipts! New balance: {total} receipts.",
     // In translations.fr, next to congrats_approved
-    guide_usage: "📘 *Welcome to B-Ticket!*\n\n" +
-      "👉 *For every sale, just type:*\n" +
-      "`Product, Quantity, Price`\n" +
-      "_Example:_ Bag of rice, 2, 30000\n" +
+    guide_usage: "*Your first sale in 10 seconds*\n" +
+      "Type: Product, Quantity, Price\n" +
+      "Example: Bag of rice, 2, 30000\n" +
       "Your receipt arrives in seconds.\n\n" +
-      "_Prefer picking from your catalog? Type_ *MENU*.\n\n" +
-      "*To manage your account:*\n" +
-      "LOGO — add your logo to receipts\n" +
-      "RECHARGE — top up your balance\n" +
-      "REFERRAL — invite and earn receipts\n" +
-      "LANGUAGE — switch language\n" +
-      "HELP — see this message again\n\n" +
-      "🎁 *15 free receipts* every 1st of the month, on top of your balance."
+      "*To go further, type*\n" +
+      "MENU: to sell from your catalog\n" +
+      "CATALOG: to add your items\n" +
+      "LOGO: to put your logo on your receipts\n" +
+      "RECHARGE: to top up your balance\n" +
+      "REFERRAL: to invite and earn receipts\n" +
+      "HELP: to see this message again\n\n" +
+      "15 free receipts every 1st of the month."
   }
 };
 
@@ -101,7 +112,7 @@ function t(user, key) {
   const firstName = user?.first_name || user?.full_name?.split(' ')[0] || user?.shop_name || '';
   
   // Remplacer {name} par le prénom
-  return text.replace('{name}', firstName).replace(/\s+/g, ' ');
+  return text.replace('{name}', firstName).replace(/ {2,}/g, ' ');
 }
 
 // Parsing tolérant d'un nombre saisi par l'utilisateur (retire espaces, points, virgules, lettres)
@@ -346,27 +357,6 @@ async function executerCreditsMensuels(currentMonth, phones) {
 
 // 4. Demander le nom du client
 async function envoyerDemandeClient(phone, user, conv, phoneId) {
-  const { data: recentSales } = await supabase
-    .from('sales')
-    .select('client_name')
-    .eq('user_id', user.phone_number)
-    .neq('client_name', 'Client Comptoir')
-    .order('created_at', { ascending: false })
-    .limit(30);
-
-  const frequents = [...new Set((recentSales || []).map(s => s.client_name))].slice(0, 2);
-
-  const buttons = frequents.map((name, i) => ({
-    type: 'reply',
-    reply: { id: `client_recent_${i}`, title: name.substring(0, 20) }
-  }));
-  buttons.push({ type: 'reply', reply: { id: 'btn_client_default', title: '👤 Client Comptoir' } });
-
-  if (frequents.length > 0) {
-    await supabase.from('conversations').update({ data: { ...conv.data, frequents } }).eq('phone_number', phone);
-  }
-
-
   try {
     await axios.post(
       `https://graph.facebook.com/v18.0/${phoneId}/messages`,
@@ -377,8 +367,8 @@ async function envoyerDemandeClient(phone, user, conv, phoneId) {
         type: 'interactive',
         interactive: {
           type: 'button',
-          body: { text: "👤 *Le reçu est pour qui ?*\n\nChoisis un client récent, ou tape directement son nom." },
-          action: { buttons }
+          body: { text: "Dernière étape. À quel nom est ce reçu ? Écris le nom de ton client, ou appuie sur Passer." },
+          action: { buttons: [{ type: 'reply', reply: { id: 'btn_client_default', title: 'Passer' } }] }
         }
       },
       { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
@@ -524,6 +514,507 @@ async function traiterSelectionGroupee(phone, user, text, existingItems) {
 
   return { items, invalidLines };
 }
+
+// ==========================================
+// PAWAPAY — RECHARGE AUTOMATIQUE PAR MOBILE MONEY
+// ==========================================
+
+// Masque un numéro pour les logs : ne garde que les 3 derniers chiffres.
+function masquerNumeroPawaPay(numero) {
+  if (!numero) return numero;
+  const str = String(numero);
+  return str.length <= 3 ? str : '*'.repeat(str.length - 3) + str.slice(-3);
+}
+
+// Normalise un numéro payeur saisi librement (espaces, tirets, points, parenthèses, "+", préfixe 00237/237)
+// vers le format attendu par pawaPay : "237" + 9 chiffres commençant par 6. Renvoie null si invalide.
+function normaliserNumeroPaiementPawaPay(saisie) {
+  if (!saisie) return null;
+  let chiffres = String(saisie).replace(/[\s\-.()+]/g, '');
+  if (chiffres.startsWith('00237')) {
+    chiffres = chiffres.slice(5);
+  } else if (chiffres.startsWith('237')) {
+    chiffres = chiffres.slice(3);
+  }
+  if (/^6\d{8}$/.test(chiffres)) {
+    return '237' + chiffres;
+  }
+  return null;
+}
+
+// Prédit l'opérateur (MTN/Orange) à partir d'un numéro, via POST /v2/predict-provider.
+// Doc : https://docs.pawapay.io/v2/api-reference/toolkit/predict-provider
+// Ne bloque jamais le flux : renvoie null si l'appel échoue ou si le fournisseur n'est pas un des deux attendus.
+async function predireOperateurPawaPay(phoneNumber) {
+  console.log("[pawapay] predireOperateurPawaPay — variables:", {
+    PAWAPAY_API_TOKEN: !!PAWAPAY_API_TOKEN,
+    PAWAPAY_BASE_URL: !!PAWAPAY_BASE_URL
+  });
+  console.log("[pawapay] predireOperateurPawaPay — numéro:", masquerNumeroPawaPay(phoneNumber));
+  try {
+    const res = await axios.post(
+      `${PAWAPAY_BASE_URL}/v2/predict-provider`,
+      { phoneNumber },
+      { headers: { Authorization: `Bearer ${PAWAPAY_API_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+    const provider = res.data && res.data.provider;
+    console.log("[pawapay] predireOperateurPawaPay — réponse pawaPay:", res.status, JSON.stringify(res.data));
+    if (provider === PAWAPAY_PROVIDERS.MTN) return 'MTN';
+    if (provider === PAWAPAY_PROVIDERS.ORANGE) return 'ORANGE';
+    return null;
+  } catch (err) {
+    console.error("[pawapay] predireOperateurPawaPay — erreur:", err.message, err.stack);
+    if (err.response) {
+      console.error("[pawapay] predireOperateurPawaPay — réponse HTTP:", err.response.status, JSON.stringify(err.response.data));
+    }
+    return null;
+  }
+}
+
+// Initie un dépôt pawaPay. depositId doit être un UUIDv4 déjà stocké en base avant cet appel (idempotence).
+// Doc : https://docs.pawapay.io/v2/api-reference/deposits/initiate-deposit
+async function initierDepotPawaPay(depositId, amount, payerPhone, providerCode) {
+  console.log("[pawapay] initierDepotPawaPay — variables:", {
+    PAWAPAY_API_TOKEN: !!PAWAPAY_API_TOKEN,
+    PAWAPAY_BASE_URL: !!PAWAPAY_BASE_URL
+  });
+  console.log("[pawapay] initierDepotPawaPay — paramètres:", {
+    depositId,
+    providerCode,
+    numeroMasque: masquerNumeroPawaPay(payerPhone),
+    montant: amount,
+    devise: PAWAPAY_CURRENCY
+  });
+  try {
+    const res = await axios.post(
+      `${PAWAPAY_BASE_URL}/v2/deposits`,
+      {
+        depositId,
+        amount: String(amount),
+        currency: PAWAPAY_CURRENCY,
+        payer: { type: 'MMO', accountDetails: { phoneNumber: payerPhone, provider: providerCode } },
+        customerMessage: 'Recharge BTicket'
+      },
+      { headers: { Authorization: `Bearer ${PAWAPAY_API_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+    console.log("[pawapay] initierDepotPawaPay — réponse pawaPay:", res.status, JSON.stringify(res.data));
+    return res.data;
+  } catch (err) {
+    // Un statut HTTP 500 / UNKNOWN_ERROR ne veut pas dire que le dépôt a échoué : il faut revérifier son statut.
+    // Doc : https://docs.pawapay.io/v2/docs/deposits#6-handling-http-500-with-failurecode-unknown_error
+    console.error("[pawapay] initierDepotPawaPay — erreur:", err.message, err.stack);
+    if (err.response) {
+      console.error("[pawapay] initierDepotPawaPay — réponse HTTP:", err.response.status, JSON.stringify(err.response.data));
+    }
+    return err.response ? err.response.data : null;
+  }
+}
+
+// Dernier statut pawaPay loggé par depositId, pour n'écrire la ligne de réponse qu'au changement de statut.
+const pawapayDernierStatutLogue = new Map();
+
+// Revérifie le statut réel d'un dépôt auprès de pawaPay — jamais de confiance aveugle dans un callback.
+// Doc : https://docs.pawapay.io/v2/api-reference/deposits/check-deposit-status
+async function verifierStatutDepotPawaPay(depositId) {
+  console.log("[pawapay] verifierStatutDepotPawaPay — variables:", {
+    PAWAPAY_API_TOKEN: !!PAWAPAY_API_TOKEN,
+    PAWAPAY_BASE_URL: !!PAWAPAY_BASE_URL
+  });
+  console.log("[pawapay] verifierStatutDepotPawaPay — depositId:", depositId);
+  try {
+    const res = await axios.get(
+      `${PAWAPAY_BASE_URL}/v2/deposits/${depositId}`,
+      { headers: { Authorization: `Bearer ${PAWAPAY_API_TOKEN}` } }
+    );
+    const statutComparable = res.data && res.data.status === 'NOT_FOUND' ? 'NOT_FOUND' : (res.data && res.data.data && res.data.data.status);
+    if (pawapayDernierStatutLogue.get(depositId) !== statutComparable) {
+      console.log("[pawapay] verifierStatutDepotPawaPay — réponse pawaPay:", res.status, JSON.stringify(res.data));
+      pawapayDernierStatutLogue.set(depositId, statutComparable);
+    }
+    return res.data; // { status: 'FOUND'|'NOT_FOUND', data?: { status: 'COMPLETED'|'FAILED'|... , ... } }
+  } catch (err) {
+    console.error("[pawapay] verifierStatutDepotPawaPay — erreur:", err.message, err.stack);
+    if (err.response) {
+      console.error("[pawapay] verifierStatutDepotPawaPay — réponse HTTP:", err.response.status, JSON.stringify(err.response.data));
+    }
+    return null;
+  }
+}
+
+// Noms d'affichage des opérateurs prédits par pawaPay (clé = retour de predireOperateurPawaPay).
+const PAWAPAY_NOM_AFFICHAGE_OPERATEUR = { MTN: 'MTN', ORANGE: 'Orange' };
+
+// Orange Money pawaPay pas encore actif en prod (PAWAPAY_ORANGE_ENABLED=false) : message court + recharge
+// manuelle existante (code marchand) ou MTN, sans jamais lancer de dépôt pawaPay pour Orange.
+async function refuserOrangeIndisponiblePawaPay(phone, phoneId) {
+  await envoyerTexte(phone,
+    `Le paiement automatique par Orange Money n'est pas encore disponible.\n` +
+    `Pour recharger maintenant, utilise un numéro MTN Mobile Money (le tien ou celui d'un proche) :\n` +
+    `1. Tape RECHARGE\n` +
+    `2. Choisis ton pack\n` +
+    `3. Touche « Un autre numéro » et écris le numéro MTN\n` +
+    `Orange Money arrive bientôt.`,
+    phoneId);
+  return await supabase.from('conversations').delete().eq('phone_number', phone);
+}
+
+// Une fois le numéro payeur connu (numéro WhatsApp du vendeur ou numéro saisi), prédit l'opérateur sur CE numéro.
+// Si la prédiction réussit (MTN ou Orange), demande une confirmation avant de lancer le dépôt (étape
+// PAWAPAY_CONFIRM_DEPOSIT, provider déjà fixé). Si elle échoue (numéro inconnu, erreur réseau, hors Cameroun),
+// retombe sur les boutons MTN/Orange (étape PAWAPAY_CHOOSE_NETWORK) comme avant. Le crédit, lui, reste
+// toujours sur user.phone_number.
+async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
+  const predicted = await predireOperateurPawaPay(payerPhone);
+
+  if (predicted === 'ORANGE' && !PAWAPAY_ORANGE_ENABLED) {
+    return await refuserOrangeIndisponiblePawaPay(phone, phoneId);
+  }
+
+  if (predicted === 'MTN' || predicted === 'ORANGE') {
+    const providerCode = PAWAPAY_PROVIDERS[predicted];
+    await supabase.from('conversations').upsert({
+      phone_number: phone,
+      step: 'PAWAPAY_CONFIRM_DEPOSIT',
+      data: { pack, payerPhone, providerCode }
+    });
+
+    try {
+      await axios.post(
+        `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+        {
+          messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+          type: 'interactive',
+          interactive: {
+            type: 'button',
+            body: {
+              text: `Tu vas payer *${pack.amount.toLocaleString('fr-FR')} FCFA* avec *${PAWAPAY_NOM_AFFICHAGE_OPERATEUR[predicted]}*, depuis le numéro ${masquerNumeroPawaPay(payerPhone)}.\n\nTu recevras une demande de code PIN sur ton téléphone.`
+            },
+            action: {
+              buttons: [
+                { type: 'reply', reply: { id: 'pawapay_confirm', title: 'Confirmer' } },
+                { type: 'reply', reply: { id: 'pawapay_cancel', title: 'Annuler' } }
+              ]
+            }
+          }
+        },
+        { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+      );
+    } catch (err) {
+      console.error("Erreur confirmation dépôt pawaPay:", err.response ? err.response.data : err.message);
+    }
+    return;
+  }
+
+  // Prédiction impossible : on retombe sur le choix manuel MTN/Orange, comme avant.
+  await supabase.from('conversations').upsert({
+    phone_number: phone,
+    step: 'PAWAPAY_CHOOSE_NETWORK',
+    data: { pack, payerPhone }
+  });
+
+  const boutonMtn = { type: 'reply', reply: { id: 'pawapay_mtn', title: 'MTN Mobile Money' } };
+  const boutonOrange = { type: 'reply', reply: { id: 'pawapay_orange', title: 'Orange Money' } };
+  const boutons = PAWAPAY_ORANGE_ENABLED ? [boutonMtn, boutonOrange] : [boutonMtn];
+
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nTu paies avec quel réseau ?` },
+          action: { buttons: boutons }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+  } catch (err) {
+    console.error("Erreur choix réseau pawaPay:", err.response ? err.response.data : err.message);
+  }
+}
+
+// Demande au vendeur quel numéro va payer (boutons "Mon numéro WhatsApp" / "Un autre numéro").
+// Appelée après le choix du pack, et depuis "Changer de numéro" lors de la confirmation du dépôt.
+async function demanderNumeroPayeurPawaPay(phone, phoneId, pack) {
+  await supabase.from('conversations').upsert({
+    phone_number: phone,
+    step: 'PAWAPAY_CHOOSE_PAYER',
+    data: { pack }
+  });
+
+  const boutonSoi = { type: 'reply', reply: { id: 'pawapay_payer_self', title: 'Mon numéro WhatsApp' } };
+  const boutonAutre = { type: 'reply', reply: { id: 'pawapay_payer_other', title: 'Un autre numéro' } };
+
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nQuel numéro va payer ?` },
+          action: { buttons: [boutonSoi, boutonAutre] }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+  } catch (err) {
+    console.error("Erreur choix payeur pawaPay:", err.response ? err.response.data : err.message);
+  }
+}
+
+// Insère le paiement en attente, lance le dépôt pawaPay avec le provider retenu, et répond au vendeur.
+// Le crédit va toujours à user.phone_number ; payerPhone n'est utilisé que pour l'appel pawaPay.
+async function lancerDepotPawaPayEtRepondre(phone, phoneId, user, pack, payerPhone, providerCode) {
+  if (providerCode === PAWAPAY_PROVIDERS.ORANGE && !PAWAPAY_ORANGE_ENABLED) {
+    // Garde-fou : Orange désactivé, on ne lance jamais de dépôt même si ce chemin a été atteint autrement.
+    return await refuserOrangeIndisponiblePawaPay(phone, phoneId);
+  }
+
+  const depositId = crypto.randomUUID();
+
+  await supabase.from('recharge_payments').insert({
+    deposit_id: depositId,
+    phone_number: user.phone_number,
+    payer_phone: payerPhone,
+    pack_credits: pack.credits,
+    amount: pack.amount,
+    currency: PAWAPAY_CURRENCY,
+    provider: providerCode,
+    status: 'pending'
+  });
+  await supabase.from('conversations').delete().eq('phone_number', phone);
+
+  const reponse = await initierDepotPawaPay(depositId, pack.amount, payerPhone, providerCode);
+
+  if (reponse && reponse.status === 'REJECTED') {
+    console.error("[pawapay] dépôt rejeté — raison exacte:", JSON.stringify(reponse.failureReason || reponse));
+    await supabase.from('recharge_payments').update({ status: 'failed' }).eq('deposit_id', depositId);
+    return await envoyerTexte(phone,
+      "Le paiement n'a pas pu être lancé. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
+      phoneId);
+  }
+
+  // Le dépôt tout juste initié est "pending" sans date de dernière vérification : il sera donc vérifié
+  // dès le prochain passage du polling unique (verifierPaiementsPawapayEnAttente, toutes les 60s) —
+  // aucun rappel ponctuel séparé n'est nécessaire.
+
+  // ACCEPTED, ou statut incertain (ex: HTTP 500/UNKNOWN_ERROR) : on ne suppose jamais un échec ici,
+  // le callback ou le filet de sécurité revérifieront auprès de pawaPay.
+  return await envoyerTexte(phone,
+    "💳 Vérifie ton téléphone et confirme avec ton code secret.",
+    phoneId);
+}
+
+// Revérifie le statut d'un paiement en attente auprès de pawaPay, puis crédite UNE SEULE FOIS si confirmé.
+// Appelée à la fois par le callback /pawapay/callback/deposits/:secret et par le filet de sécurité périodique.
+async function traiterDepotFinalise(depositId) {
+  const { data: paiement } = await supabase
+    .from('recharge_payments')
+    .select('*')
+    .eq('deposit_id', depositId)
+    .single();
+
+  if (!paiement || paiement.status === 'completed' || paiement.status === 'failed') return null; // déjà traité ou inconnu — idempotence
+
+  const verif = await verifierStatutDepotPawaPay(depositId);
+  if (!verif) return null; // appel pawaPay en échec (réseau, auth...), pas d'info fiable, on retentera plus tard
+
+  if (verif.status === 'NOT_FOUND') return 'NOT_FOUND';
+
+  if (verif.status !== 'FOUND' || !verif.data) return null; // réponse inattendue, pas d'info fiable, on retentera plus tard
+
+  const statutReel = verif.data.status;
+
+  if (statutReel === 'COMPLETED') {
+    pawapayDernierStatutLogue.delete(depositId);
+    const { data: nouveauSolde, error } = await supabase.rpc('credit_recharge', { p_deposit_id: depositId });
+
+    if (error) {
+      console.error("❌ Erreur credit_recharge pour depositId", depositId, ":", error);
+      return statutReel;
+    }
+    if (nouveauSolde === null) return statutReel; // déjà crédité par un autre appel concurrent
+
+    const { data: vendeur } = await supabase.from('users').select('*').eq('phone_number', paiement.phone_number).single();
+    await envoyerTexte(
+      paiement.phone_number,
+      t(vendeur, 'recharge_success').replace('{quota}', paiement.pack_credits).replace('{total}', nouveauSolde),
+      WHATSAPP_PHONE_NUMBER_ID
+    );
+  } else if (statutReel === 'FAILED') {
+    pawapayDernierStatutLogue.delete(depositId);
+    const statutOrigine = paiement.status;
+    const { data: maj } = await supabase
+      .from('recharge_payments')
+      .update({ status: 'failed' })
+      .eq('deposit_id', depositId)
+      .in('status', ['pending', 'expired'])
+      .select();
+
+    if (!maj || maj.length === 0) return statutReel;
+
+    if (statutOrigine === 'pending') {
+      await envoyerTexte(
+        paiement.phone_number,
+        "Le paiement n'a pas abouti. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
+        WHATSAPP_PHONE_NUMBER_ID
+      );
+    }
+    // statutOrigine === 'expired' : passage silencieux à 'failed', le vendeur a déjà été prévenu à l'expiration.
+  }
+  // PROCESSING / ACCEPTED / IN_RECONCILIATION : pas encore de statut final, on laisse pending.
+
+  return statutReel;
+}
+
+// Filet de sécurité : pour les paiements pending dont le callback n'est jamais arrivé, revérifie le statut.
+// Au-delà de PAWAPAY_EXPIRE_AFTER_MS sans statut final, abandonne proprement (expired) et prévient le vendeur.
+const PAWAPAY_NOT_FOUND_TIMEOUT_MS = 30 * 60 * 1000;
+const PAWAPAY_RECONCILIATION_RECHECK_MS = 20 * 60 * 1000; // rythme lent (15-30 min) pour un dépôt déjà vu en IN_RECONCILIATION
+const PAWAPAY_RECONCILIATION_EXPIRE_MS = 48 * 60 * 60 * 1000;
+
+// Protège contre le chevauchement : un passage ne démarre pas si le précédent tourne encore.
+let verificationPawapayEnCours = false;
+
+async function verifierPaiementsPawapayEnAttente() {
+  if (!PAWAPAY_ENABLED) return;
+  if (verificationPawapayEnCours) return;
+  verificationPawapayEnCours = true;
+
+  try {
+    const { data: enAttente } = await supabase
+      .from('recharge_payments')
+      .select('*')
+      .eq('status', 'pending');
+
+    for (const paiement of (enAttente || [])) {
+      // Un dépôt déjà vu en IN_RECONCILIATION (vendor_notified_at renseigné) est relu au rythme lent
+      // (20 min) via last_checked_at. Un dépôt pending "normal" (jamais vu en réconciliation) est
+      // toujours vérifié à chaque passage, quel que soit son dernier last_checked_at.
+      const dejaVuEnReconciliation = !!paiement.vendor_notified_at;
+      if (dejaVuEnReconciliation && paiement.last_checked_at && (Date.now() - new Date(paiement.last_checked_at).getTime()) < PAWAPAY_RECONCILIATION_RECHECK_MS) {
+        continue;
+      }
+
+      const statutReel = await traiterDepotFinalise(paiement.deposit_id);
+      await supabase.from('recharge_payments').update({ last_checked_at: new Date().toISOString() }).eq('deposit_id', paiement.deposit_id);
+
+    if (statutReel === 'NOT_FOUND') {
+      const tropVieuxNotFound = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_NOT_FOUND_TIMEOUT_MS;
+      if (tropVieuxNotFound) {
+        await supabase.from('recharge_payments').update({ status: 'failed' }).eq('deposit_id', paiement.deposit_id).eq('status', 'pending');
+      }
+      continue;
+    }
+
+    if (statutReel === 'IN_RECONCILIATION') {
+      const tropVieuxReconciliation = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_RECONCILIATION_EXPIRE_MS;
+
+      if (tropVieuxReconciliation) {
+        const { data: maj } = await supabase
+          .from('recharge_payments')
+          .update({ status: 'expired' })
+          .eq('deposit_id', paiement.deposit_id)
+          .eq('status', 'pending')
+          .select();
+
+        if (maj && maj.length > 0) {
+          await envoyerTexte(
+            paiement.phone_number,
+            "On n'a pas reçu de confirmation de ton paiement. Si ton compte a été débité, ton solde sera crédité dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.",
+            WHATSAPP_PHONE_NUMBER_ID
+          );
+        }
+        continue;
+      }
+
+      const { data: majVendeurNotif } = await supabase
+        .from('recharge_payments')
+        .update({ vendor_notified_at: new Date().toISOString() })
+        .eq('deposit_id', paiement.deposit_id)
+        .is('vendor_notified_at', null)
+        .select();
+
+      if (majVendeurNotif && majVendeurNotif.length > 0) {
+        await envoyerTexte(
+          paiement.phone_number,
+          "Ton paiement est en cours de vérification, on revient vers toi.",
+          WHATSAPP_PHONE_NUMBER_ID
+        );
+      }
+
+      if (ADMIN_PHONE) {
+        const { data: majAdminNotif } = await supabase
+          .from('recharge_payments')
+          .update({ admin_notified_at: new Date().toISOString() })
+          .eq('deposit_id', paiement.deposit_id)
+          .is('admin_notified_at', null)
+          .select();
+
+        if (majAdminNotif && majAdminNotif.length > 0) {
+          await envoyerTexte(
+            ADMIN_PHONE,
+            `⚠️ Paiement pawaPay en vérification prolongée (IN_RECONCILIATION) — depositId ${paiement.deposit_id}, vendeur ${masquerNumeroPawaPay(paiement.phone_number)}.`,
+            WHATSAPP_PHONE_NUMBER_ID
+          );
+        }
+      }
+
+      continue;
+    }
+
+    if (statutReel === 'PROCESSING' || statutReel === 'ACCEPTED') continue; // pawaPay traite encore, ne pas expirer
+
+    if (statutReel === 'COMPLETED') {
+      const { data: paiementActuel } = await supabase
+        .from('recharge_payments')
+        .select('status')
+        .eq('deposit_id', paiement.deposit_id)
+        .single();
+      if (paiementActuel && paiementActuel.status === 'pending') continue; // crédit échoué techniquement (credit_recharge en erreur), on retentera au tick suivant
+    }
+
+    const tropVieux = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_EXPIRE_AFTER_MS;
+    if (!tropVieux) continue;
+
+    const { data: maj } = await supabase
+      .from('recharge_payments')
+      .update({ status: 'expired' })
+      .eq('deposit_id', paiement.deposit_id)
+      .eq('status', 'pending')
+      .select();
+
+    if (maj && maj.length > 0) {
+      await envoyerTexte(
+        paiement.phone_number,
+        "On n'a pas reçu de confirmation de ton paiement. Si ton compte a été débité, ton solde sera crédité dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.",
+        WHATSAPP_PHONE_NUMBER_ID
+      );
+    }
+  }
+
+  // Paiements déjà 'expired' chez nous mais encore assez récents : on les revérifie en silence
+  // (uniquement COMPLETED -> crédit, ou FAILED -> passage silencieux), sans jamais rejouer
+  // la logique ou le message d'expiration. Au-delà de 48h, on ne les relit plus.
+  const seuilExpiredMax = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+  const { data: expiresRecents } = await supabase
+    .from('recharge_payments')
+    .select('*')
+    .eq('status', 'expired')
+    .gt('created_at', seuilExpiredMax);
+
+  for (const paiement of (expiresRecents || [])) {
+    await traiterDepotFinalise(paiement.deposit_id);
+  }
+  } finally {
+    verificationPawapayEnCours = false;
+  }
+}
+
 // LA LISTE EN ATTENTE
 async function envoyerListeAttente(phone, phoneId) {
   const { data: pendingUsers } = await supabase.from('users').select('*').eq('is_approved', false).limit(5);
@@ -575,10 +1066,79 @@ async function envoyerListeAttente(phone, phoneId) {
   }
 }
 
+// Approuve un compte vendeur en attente (quota de bienvenue = baseQuota), envoie congrats_approved puis
+// guide_usage. Idempotent : renvoie null sans rien faire si le compte est déjà approuvé ou introuvable —
+// empêche tout double-traitement si le bouton ATTENTE et la commande VALIDER sont utilisés pour le même
+// vendeur. Le bonus de parrainage n'est plus versé ici : il l'est au premier reçu généré par le filleul.
+async function approuverVendeur(targetPhone, baseQuota, phoneId) {
+  const { data: targetUser } = await supabase.from('users').select('*').eq('phone_number', targetPhone).single();
+  if (!targetUser || targetUser.is_approved) return null;
+
+  const now = new Date();
+  const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+  await supabase.from('users').update({
+    is_approved: true,
+    receipt_quota: baseQuota,
+    last_free_credit_month: currentMonth
+  }).eq('phone_number', targetPhone);
+
+  targetUser.receipt_quota = baseQuota;
+  await envoyerTexte(targetPhone, t(targetUser, 'congrats_approved').replace('{quota}', baseQuota), phoneId);
+  await envoyerTexte(targetPhone, t(targetUser, 'guide_usage'), phoneId);
+
+  return { welcomeQuota: baseQuota };
+}
+
+// Crée le compte vendeur, l'approuve immédiatement (approuverVendeur) et notifie ADMIN_PHONE.
+// Utilisée à la fin normale de l'onboarding (ONBOARDING_SHOP_NAME) et pour finaliser une conversation
+// restée sur une ancienne étape d'onboarding supprimée (ONBOARDING_CATALOG, ONBOARDING_LOGO).
+async function finaliserInscriptionVendeur(phone, firstName, shopName, referredBy, phoneId) {
+  await supabase.from('users').insert([{
+    phone_number: phone,
+    first_name: firstName,
+    shop_name: shopName,
+    logo_url: null,
+    is_approved: false,
+    receipt_quota: 0,
+    referred_by: referredBy || null
+  }]);
+  await supabase.from('conversations').delete().eq('phone_number', phone);
+
+  await approuverVendeur(phone, QUOTA_DEFAUT_APPROBATION, phoneId);
+
+  if (ADMIN_PHONE) {
+    try {
+      await axios.post(
+        `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+        {
+          messaging_product: 'whatsapp', recipient_type: 'individual', to: ADMIN_PHONE,
+          type: 'interactive',
+          interactive: {
+            type: 'button',
+            body: { text: `Nouveau vendeur : ${shopName} (${masquerNumeroPawaPay(phone)})${referredBy ? ', parrainé' : ''}.` },
+            action: { buttons: [{ type: 'reply', reply: { id: `block_${phone}`, title: 'Bloquer' } }] }
+          }
+        },
+        { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+      );
+    } catch (err) {
+      console.error("Erreur notification nouveau vendeur:", err.response ? err.response.data : err.message);
+    }
+  }
+}
+
 // 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4, HD, footer fixe en bas
 // 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4/mobile net, hiérarchie pro, footer fixe en bas
 async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
   try {
+    // Défense en profondeur : relit is_approved en base au moment même de la génération, indépendamment
+    // du contrôle déjà fait en amont dans traiterMessageEntrant (ferme la fenêtre entre les deux).
+    const { data: userActuel } = await supabase.from('users').select('is_approved').eq('phone_number', user.phone_number).single();
+    if (!userActuel || !userActuel.is_approved) {
+      return await envoyerTexte(phone, MESSAGE_COMPTE_SUSPENDU, phoneId);
+    }
+
     if (!user.receipt_quota || user.receipt_quota <= 0) {
       return await envoyerTexte(
         phone,
@@ -673,8 +1233,14 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     const footerLineY = height - FOOTER_RESERVE;
     const footerTextY = footerLineY + 44;
 
-    const canvas = createCanvas(width, height);
+    // Rendu à 2x (canvas doublé, tout mis à l'échelle via ctx.scale) pour un rendu net sur téléphone —
+    // toutes les coordonnées ci-dessous restent exprimées dans l'espace logique (width x height).
+    const RENDER_SCALE = 2;
+    const canvas = createCanvas(width * RENDER_SCALE, height * RENDER_SCALE);
     const ctx = canvas.getContext('2d');
+    ctx.scale(RENDER_SCALE, RENDER_SCALE);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     // Fond global
     ctx.fillStyle = fondPage;
@@ -708,12 +1274,14 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       ctx.stroke();
 
       ctx.save();
-      drawRoundRect(ctx, padX + 8, headerTopY + 8, boxSize - 16, boxSize - 16, 10);
+      const boxInner = boxSize - 16;
+      drawRoundRect(ctx, padX + 8, headerTopY + 8, boxInner, boxInner, 10);
       ctx.clip();
-      const scale = Math.max((boxSize - 16) / logoImg.width, (boxSize - 16) / logoImg.height);
+      // Proportions conservées, sans jamais agrandir au-delà de la taille d'origine du logo (évite le flou).
+      const scale = Math.min(boxInner / logoImg.width, boxInner / logoImg.height, 1);
       const lw = logoImg.width * scale;
       const lh = logoImg.height * scale;
-      ctx.drawImage(logoImg, padX + 8 + (boxSize - 16 - lw) / 2, headerTopY + 8 + (boxSize - 16 - lh) / 2, lw, lh);
+      ctx.drawImage(logoImg, padX + 8 + (boxInner - lw) / 2, headerTopY + 8 + (boxInner - lh) / 2, lw, lh);
       ctx.restore();
 
       textStartX = padX + boxSize + 24;
@@ -981,6 +1549,29 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
         console.error(`⚠️ AUCUNE LIGNE TROUVÉE pour phone_number = "${user.phone_number}"`);
       } else {
         user.receipt_quota = newQuota;
+
+        // Bonus de parrainage versé une seule fois, au premier reçu généré avec succès par le filleul.
+        // referral_rewarded (sql/referral_rewarded.sql) garantit qu'il n'est jamais versé deux fois.
+        if (user.referred_by && !user.referral_rewarded) {
+          const { data: majFilleul } = await supabase
+            .from('users')
+            .update({ referral_rewarded: true, receipt_quota: newQuota + REFERRAL_BONUS_FILLEUL })
+            .eq('phone_number', user.phone_number)
+            .eq('referral_rewarded', false)
+            .select();
+
+          if (majFilleul && majFilleul.length > 0) {
+            user.receipt_quota = majFilleul[0].receipt_quota;
+            const { data: referrer } = await supabase.from('users').select('*').eq('phone_number', user.referred_by).single();
+            if (referrer) {
+              const newReferrerQuota = (referrer.receipt_quota || 0) + REFERRAL_BONUS_PARRAIN;
+              await supabase.from('users').update({ receipt_quota: newReferrerQuota }).eq('phone_number', user.referred_by);
+              await envoyerTexte(user.referred_by,
+                `🎉 ${user.shop_name} a rejoint B-Ticket grâce à toi ! +${REFERRAL_BONUS_PARRAIN} reçus offerts, nouveau solde : ${newReferrerQuota}. On est ensemble 🤝`,
+                phoneId);
+            }
+          }
+        }
       }
 
       await envoyerTexte(
@@ -1010,37 +1601,20 @@ async function traiterMessageEntrant(phone, text, interactiveId, phoneId, imageI
   if (phone === ADMIN_PHONE) {
 if (interactiveId && interactiveId.startsWith('approve_')) {
   const targetPhone = interactiveId.replace('approve_', '');
-  const now = new Date();
-  const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const { data: pendingUser } = await supabase.from('users').select('*').eq('phone_number', targetPhone).single();
-  const referrerPhone = pendingUser?.referred_by;
+  const resultat = await approuverVendeur(targetPhone, QUOTA_DEFAUT_APPROBATION, phoneId);
+  if (!resultat) {
+    return await envoyerTexte(phone, `⚠️ ${targetPhone} déjà approuvé ou introuvable.`, phoneId);
+  }
+  return await envoyerTexte(phone, `✅ ${targetPhone} validé avec ${resultat.welcomeQuota} reçus.`, phoneId);
+}
 
-  let welcomeQuota = QUOTA_DEFAUT_APPROBATION;
-  if (referrerPhone) welcomeQuota += REFERRAL_BONUS_FILLEUL;
-
-  await supabase.from('users').update({
-    is_approved: true,
-    receipt_quota: welcomeQuota,
-    last_free_credit_month: currentMonth
-  }).eq('phone_number', targetPhone);
-      const { data: targetUser } = await supabase.from('users').select('*').eq('phone_number', targetPhone).single();
-      if (targetUser) {
-        await envoyerTexte(targetPhone, t(targetUser, 'congrats_approved').replace('{quota}', welcomeQuota), phoneId);
-        await envoyerTexte(targetPhone, t(targetUser, 'guide_usage'), phoneId);
+    if (interactiveId && interactiveId.startsWith('block_')) {
+      const targetPhone = interactiveId.replace('block_', '');
+      const { data: maj } = await supabase.from('users').update({ is_approved: false }).eq('phone_number', targetPhone).select();
+      if (!maj || maj.length === 0) {
+        return await envoyerTexte(phone, "Aucun vendeur trouvé avec ce numéro.", phoneId);
       }
-
-      if (referrerPhone) {
-        const { data: referrer } = await supabase.from('users').select('*').eq('phone_number', referrerPhone).single();
-        if (referrer) {
-          const newReferrerQuota = (referrer.receipt_quota || 0) + REFERRAL_BONUS_PARRAIN;
-          await supabase.from('users').update({ receipt_quota: newReferrerQuota }).eq('phone_number', referrerPhone);
-          await envoyerTexte(referrerPhone,
-            `🎉 ${targetUser.shop_name} a rejoint B-Ticket grâce à toi ! +${REFERRAL_BONUS_PARRAIN} reçus offerts, nouveau solde : ${newReferrerQuota}. On est ensemble 🤝`,
-            phoneId);
-        }
-      }
-
-      return await envoyerTexte(phone, `✅ ${targetPhone} validé avec ${welcomeQuota} reçus.${referrerPhone ? ' Parrain récompensé.' : ''}`, phoneId);
+      return await envoyerTexte(phone, `🚫 Compte ${targetPhone} bloqué.`, phoneId);
     }
 
     if (interactiveId && interactiveId.startsWith('recharge_')) {
@@ -1110,7 +1684,8 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
         `• *ATTENTE* : Voir les comptes non approuvés.\n` +
         `• *CREDITS* : Distribuer les 15 reçus gratuits du mois.\n` + 
         `• *VALIDER <numéro> <quota>* : Approuver un compte.\n` +
-        `• *RECHARGE <numéro> <quota>* : Ajouter des reçus.`;
+        `• *RECHARGE <numéro> <quota>* : Ajouter des reçus.\n` +
+        `• *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : Suspendre / réactiver un compte.`;
 
       return await envoyerTexte(phone, adminMsg, phoneId);
     }
@@ -1150,11 +1725,11 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
         const targetPhone = parts[1].replace(/[^0-9]/g, '');
         const quota = parseInt(parts[2], 10);
         if (!isNaN(quota)) {
-          await supabase.from('users').update({ is_approved: true, receipt_quota: quota }).eq('phone_number', targetPhone);
-          const { data: targetUser } = await supabase.from('users').select('*').eq('phone_number', targetPhone).single();
-          const approvedText = t(targetUser, 'congrats_approved').replace('{quota}', quota);
-          await envoyerTexte(targetPhone, approvedText, phoneId);
-          return await envoyerTexte(phone, `✅ Compte ${targetPhone} approuvé avec ${quota} reçus.`, phoneId);
+          const resultat = await approuverVendeur(targetPhone, quota, phoneId);
+          if (!resultat) {
+            return await envoyerTexte(phone, `⚠️ ${targetPhone} déjà approuvé ou introuvable.`, phoneId);
+          }
+          return await envoyerTexte(phone, `✅ Compte ${targetPhone} approuvé avec ${resultat.welcomeQuota} reçus.`, phoneId);
         }
       }
     }
@@ -1176,17 +1751,43 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
         }
       }
     }
-  }
-    if (text && text.toLowerCase().trim() === 'logo') {
-    await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_LOGO' });
-    return await envoyerTexte(phone, "📷 Envoie une photo de ton logo (idéalement carrée).", phoneId);
-  }
 
+    if (textUpper.startsWith('BLOQUER')) {
+      const parts = text.split(' ');
+      if (parts.length >= 2) {
+        const targetPhone = parts[1].replace(/[^0-9]/g, '');
+        const { data: maj } = await supabase.from('users').update({ is_approved: false }).eq('phone_number', targetPhone).select();
+        if (!maj || maj.length === 0) {
+          return await envoyerTexte(phone, "Aucun vendeur trouvé avec ce numéro.", phoneId);
+        }
+        return await envoyerTexte(phone, `🚫 Compte ${targetPhone} bloqué.`, phoneId);
+      }
+    }
+
+    if (textUpper.startsWith('DEBLOQUER')) {
+      const parts = text.split(' ');
+      if (parts.length >= 2) {
+        const targetPhone = parts[1].replace(/[^0-9]/g, '');
+        const { data: maj } = await supabase.from('users').update({ is_approved: true }).eq('phone_number', targetPhone).select();
+        if (!maj || maj.length === 0) {
+          return await envoyerTexte(phone, "Aucun vendeur trouvé avec ce numéro.", phoneId);
+        }
+        return await envoyerTexte(phone, `✅ Compte ${targetPhone} débloqué.`, phoneId);
+      }
+    }
+  }
   // ------------------------------------------
   // CHARGEMENT PROFIL UTILISATEUR + CONVERSATION
   // ------------------------------------------
   let { data: user } = await supabase.from('users').select('*').eq('phone_number', phone).single();
   const { data: conv } = await supabase.from('conversations').select('*').eq('phone_number', phone).single();
+
+  // Contrôle is_approved tout en haut, avant tout traitement (texte, bouton, liste, image) et avant tout
+  // bloc conv.step ou le Mode Express : un compte bloqué ne doit jamais atteindre une autre logique,
+  // quel que soit son état de conversation.
+  if (user && !user.is_approved) {
+    return await envoyerTexte(phone, MESSAGE_COMPTE_SUSPENDU, phoneId);
+  }
 
   // --- Détection du lien de parrainage, AVANT toute autre logique ---
   const parrainMatch = text && text.match(/^PARRAIN\s+(\d{8,15})/i);
@@ -1245,108 +1846,26 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
     }
 
     if (conv.step === 'ONBOARDING_SHOP_NAME') {
-      // ⬇️ Plus d'insertion en base ici — juste stocké dans la conversation
-      await supabase.from('conversations').update({
-        step: 'ONBOARDING_CATALOG',
-        data: { ...conv.data, shop_name: text.trim(), catalog_items: [] }
-      }).eq('phone_number', phone);
-      return await envoyerTexte(phone,
-        "Parfait ! Envoie maintenant tes articles, un par ligne, au format *Nom, Prix* :\n\n_Exemple :_\nRobe, 5000\nChaussures, 8000\nSac, 12000\n\nOu écris *PASSER* pour le faire plus tard.",
-        phoneId);
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, text.trim(), conv.data.referred_by, phoneId);
+      return;
     }
 
-    if (conv.step === 'ONBOARDING_CATALOG') {
-      const tLower = text.trim().toLowerCase();
-      if (tLower === 'passer') {
-        await supabase.from('conversations').update({
-          step: 'ONBOARDING_LOGO',
-          data: { ...conv.data, catalog_items: [] }
-        }).eq('phone_number', phone);
-        return await envoyerTexte(phone,
-          "📷 Une dernière chose, si tu veux : envoie une photo de ton logo.\n\nOu écris *PASSER*, tu pourras l'ajouter n'importe quand.",
-          phoneId);
-      }
-
-      const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-      const items = [];
-      const invalidLines = [];
-      for (const line of lines) {
-        const parts = line.split(',').map(p => p.trim());
-        const price = parts.length === 2 ? parseNombre(parts[1]) : NaN;
-        if (parts.length === 2 && parts[0] && price > 0) {
-          items.push({ name: parts[0], price });
-        } else {
-          invalidLines.push(line);
-        }
-      }
-
-      if (items.length === 0) {
-        return await envoyerTexte(phone,
-          "Aucun article reconnu. Format attendu : *Nom, Prix*, un par ligne.\n\n_Exemple :_\nRobe, 5000\nSac, 12000\n\n💡 Tape AIDE si tu es perdu.",
-          phoneId);
-      }
-
-      await supabase.from('conversations').update({
-        step: 'ONBOARDING_LOGO',
-        data: { ...conv.data, catalog_items: items }
-      }).eq('phone_number', phone);
-
-      let confirmMsg = `✅ *${items.length} article(s) enregistré(s)*.`;
-      if (invalidLines.length > 0) {
-        confirmMsg += `\n⚠️ ${invalidLines.length} ligne(s) ignorée(s) (format non reconnu).`;
-      }
-      confirmMsg += `\n\n📷 Une dernière chose, si tu veux : envoie une photo de ton logo.\n\nOu écris *PASSER*, tu pourras l'ajouter n'importe quand.`;
-
-      return await envoyerTexte(phone, confirmMsg, phoneId);
+    // Conversations restées sur d'anciennes étapes d'onboarding supprimées (ONBOARDING_CATALOG,
+    // ONBOARDING_LOGO) : prénom et boutique étaient déjà connus à ce stade, on finalise directement
+    // au lieu de perdre cette saisie en relançant depuis zéro.
+    if ((conv.step === 'ONBOARDING_CATALOG' || conv.step === 'ONBOARDING_LOGO') && conv.data && conv.data.first_name && conv.data.shop_name) {
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, conv.data.shop_name, conv.data.referred_by, phoneId);
+      return;
     }
 
-    if (conv.step === 'ONBOARDING_LOGO') {
-      let logoUrl = null;
-
-      if (imageId) {
-        try {
-          const mediaInfo = await axios.get(`https://graph.facebook.com/v18.0/${imageId}`,
-            { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}` } });
-          const mediaRes = await axios.get(mediaInfo.data.url,
-            { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}` }, responseType: 'arraybuffer' });
-          logoUrl = await sauvegarderLogo(phone, Buffer.from(mediaRes.data), mediaInfo.data.mime_type);
-        } catch (err) {
-          console.error("Erreur logo onboarding:", err.response?.data || err.message);
-        }
-      } else if (!text || text.trim().toLowerCase() !== 'passer') {
-        return await envoyerTexte(phone, "Envoie une photo, ou écris *PASSER*.", phoneId);
-      }
-
-      // ⬇️ Finalisation : tout s'écrit d'un coup, maintenant que l'inscription est complète
-      await supabase.from('users').insert([{
-        phone_number: phone,
-        first_name: conv.data.first_name,
-        shop_name: conv.data.shop_name,
-        logo_url: logoUrl,
-        is_approved: false,
-        receipt_quota: 0,
-        referred_by: conv.data.referred_by || null
-      }]);
-
-      if (conv.data.catalog_items && conv.data.catalog_items.length > 0) {
-        const rows = conv.data.catalog_items.map(it => ({ user_phone: phone, name: it.name, price: it.price }));
-        await supabase.from('products').insert(rows);
-      }
-
-      await supabase.from('conversations').delete().eq('phone_number', phone);
-      return await envoyerTexte(phone,
-        logoUrl ? `✅ C'est fait, ${conv.data.shop_name} est enregistrée ! On valide ton compte très vite. On est ensemble 🤝`
-                : `✅ C'est fait, ${conv.data.shop_name} est enregistrée ! On valide ton compte très vite. On est ensemble 🤝`,
-        phoneId);
-    }
-
-    // Cas de repli : conv existe mais avec un step inconnu — on relance proprement
+    // Cas de repli : conv existe mais avec un step inconnu (ou données incomplètes) — on relance proprement
     await supabase.from('conversations').delete().eq('phone_number', phone);
     return await envoyerTexte(phone, "Bienvenue sur *B-Ticket* ! 🧾\n\nC'est quoi ton prénom ?", phoneId);
   }
 
-  if (!user.is_approved) {
-    return await envoyerTexte(phone, "⏳ Ton compte est en attente d'approbation par l'administrateur. Merci de patienter !", phoneId);
+  if (text && text.toLowerCase().trim() === 'logo') {
+    await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_LOGO' });
+    return await envoyerTexte(phone, "📷 Envoie une photo de ton logo (idéalement carrée).", phoneId);
   }
 
   // ------------------------------------------
@@ -1389,7 +1908,6 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
     }
 
     if (interactiveId === 'btn_add_more') {
-      await supabase.from('conversations').upsert({ phone_number: phone, step: 'BUILDING_CART', data: conv ? conv.data : { items: [] } });
       return await ouvrirCatalogueVendeur(phone, user, conv, phoneId);
     }
 
@@ -1397,16 +1915,6 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       if (conv && conv.data && conv.data.items && conv.data.items.length > 0) {
         await supabase.from('conversations').upsert({ phone_number: phone, step: 'ASK_CLIENT_NAME', data: conv.data });
         return await envoyerDemandeClient(phone, user, conv, phoneId);
-      }
-    }
-
-    if (interactiveId === 'client_recent_0' || interactiveId === 'client_recent_1') {
-      if (conv && conv.step === 'ASK_CLIENT_NAME') {
-        const idx = interactiveId === 'client_recent_0' ? 0 : 1;
-        const clientName = conv.data.frequents ? conv.data.frequents[idx] : null;
-        if (clientName) {
-          return await afficherRecuEbauche(phone, user, conv.data.items, clientName, phoneId);
-        }
       }
     }
 
@@ -1429,6 +1937,65 @@ if (interactiveId.startsWith('prod_')) {
     );
   }
 }
+
+if (interactiveId.startsWith('pawapay_pack_') && PAWAPAY_ENABLED) {
+  const credits = parseInt(interactiveId.replace('pawapay_pack_', ''), 10);
+  const pack = PAWAPAY_PACKS.find(p => p.credits === credits);
+  if (pack) {
+    await demanderNumeroPayeurPawaPay(phone, phoneId, pack);
+    return;
+  }
+}
+
+if ((interactiveId === 'pawapay_payer_self' || interactiveId === 'pawapay_payer_other') && PAWAPAY_ENABLED) {
+  if (conv && conv.step === 'PAWAPAY_CHOOSE_PAYER' && conv.data && conv.data.pack) {
+    const pack = conv.data.pack;
+
+    if (interactiveId === 'pawapay_payer_other') {
+      await supabase.from('conversations').update({
+        step: 'PAWAPAY_CUSTOM_PAYER_PHONE',
+        data: { pack, attempts: 0 }
+      }).eq('phone_number', phone);
+      return await envoyerTexte(phone,
+        "Écris le numéro qui va payer :\n_Exemple :_ 6XX XX XX XX",
+        phoneId);
+    }
+
+    const payerPhone = normaliserNumeroPaiementPawaPay(user.phone_number);
+    if (!payerPhone) {
+      await supabase.from('conversations').update({
+        step: 'PAWAPAY_CUSTOM_PAYER_PHONE',
+        data: { pack, attempts: 0 }
+      }).eq('phone_number', phone);
+      return await envoyerTexte(phone,
+        "Ton numéro enregistré n'est pas valide pour le paiement. Écris le numéro qui va payer :\n_Exemple :_ 6XX XX XX XX",
+        phoneId);
+    }
+
+    return await demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone);
+  }
+}
+
+if (interactiveId === 'pawapay_cancel' && PAWAPAY_ENABLED) {
+  await supabase.from('conversations').delete().eq('phone_number', phone);
+  return await envoyerMenuPrincipal(phone, user, phoneId);
+}
+
+if (interactiveId === 'pawapay_confirm' && PAWAPAY_ENABLED) {
+  if (conv && conv.step === 'PAWAPAY_CONFIRM_DEPOSIT' && conv.data && conv.data.pack && conv.data.payerPhone && conv.data.providerCode) {
+    return await lancerDepotPawaPayEtRepondre(phone, phoneId, user, conv.data.pack, conv.data.payerPhone, conv.data.providerCode);
+  }
+}
+
+if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && PAWAPAY_ENABLED) {
+  if (conv && conv.step === 'PAWAPAY_CHOOSE_NETWORK' && conv.data && conv.data.pack) {
+    const pack = conv.data.pack;
+    const providerCode = interactiveId === 'pawapay_mtn' ? PAWAPAY_PROVIDERS.MTN : PAWAPAY_PROVIDERS.ORANGE;
+    const payerPhone = conv.data.payerPhone || normaliserNumeroPaiementPawaPay(user.phone_number); // sécurité si absent
+
+    return await lancerDepotPawaPayEtRepondre(phone, phoneId, user, pack, payerPhone, providerCode);
+  }
+}
   }
 
   // --------------------------------------
@@ -1447,9 +2014,48 @@ if (interactiveId.startsWith('prod_')) {
 }
   // ⬇️ ENCORE NOUVEAU : déclencheur de demande de recharge
   if (text && text.toLowerCase().trim() === 'recharge') {
+    if (PAWAPAY_ENABLED) {
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      try {
+        await axios.post(
+          `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+          {
+            messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+            type: 'interactive',
+            interactive: {
+              type: 'list',
+              header: { type: 'text', text: 'RECHARGE B-TICKET' },
+              body: { text: 'Choisis ton pack de reçus :' },
+              action: {
+                button: 'Voir les packs',
+                sections: [{
+                  title: 'Packs disponibles',
+                  rows: PAWAPAY_PACKS.map(p => ({
+                    id: `pawapay_pack_${p.credits}`,
+                    title: `${p.credits} reçus`,
+                    description: `${p.amount.toLocaleString('fr-FR')} FCFA`
+                  }))
+                }]
+              }
+            }
+          },
+          { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+        );
+      } catch (err) {
+        console.error("Erreur liste packs pawaPay:", err.response ? err.response.data : err.message);
+      }
+      return;
+    }
+
+    if (!ORANGE_MERCHANT_CODE) {
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      await envoyerTexte(phone, "La recharge est momentanément indisponible. Réessaie un peu plus tard.", phoneId);
+      return;
+    }
+
     await envoyerTexte(phone,
       `💳 *Recharger ton compte*\n\n` +
-      `1️⃣ Paie au code marchand Orange Money : *[ton code]*\n` +
+      `1️⃣ Paie au code marchand Orange Money : *${ORANGE_MERCHANT_CODE}*\n` +
       `2️⃣ Réponds avec : *Nom du payeur, Montant*\n` +
       `_Exemple :_ Jean Mballa, 5000\n\n` +
       `Ta demande sera traitée rapidement.`,
@@ -1465,7 +2071,7 @@ if (interactiveId.startsWith('prod_')) {
     const lien = `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${user.phone_number}`;
 
     await envoyerTexte(phone,
-      `🤝 *Ton parrainage*\n\n👥 Déjà parrainés : *${filleuls || 0}*\n🎁 +${REFERRAL_BONUS_PARRAIN} reçus par inscription validée\n\n👇 Transfère le message suivant :`,
+      `🤝 *Ton parrainage*\n\n👥 Déjà parrainés : *${filleuls || 0}*\n🎁 +${REFERRAL_BONUS_PARRAIN} reçus dès le premier reçu généré par ton filleul\n\n👇 Transfère le message suivant :`,
       phoneId);
 
     return await envoyerTexte(phone,
@@ -1490,10 +2096,27 @@ if (interactiveId.startsWith('prod_')) {
       return await envoyerTexte(phone, "Montant invalide. Exemple : `2, 4500` ou juste `2`.\n\n💡 Tape AIDE si tu es perdu.", phoneId);
     }
 
+    const panierExistant = conv.data.items && conv.data.items.length > 0;
+    if (!panierExistant && (!user.receipt_quota || user.receipt_quota <= 0)) {
+      return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
+    }
+
     const items = [...(conv.data.items || []), { name: prod.name, qty, total_price: finalPrice }];
     await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
     return await envoyerBoutonsCart(phone, items, phoneId);
   }
+    // ------------------------------------------
+  // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER sort de l'étape, sinon on attend une photo
+  // ------------------------------------------
+  if (conv && conv.step === 'AWAITING_LOGO' && text) {
+    if (text.trim().toLowerCase() === 'passer') {
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      await envoyerTexte(phone, "D'accord, tu pourras ajouter ton logo plus tard avec LOGO.", phoneId);
+      return await envoyerMenuPrincipal(phone, user, phoneId);
+    }
+    return await envoyerTexte(phone, "Envoie une photo, ou écris PASSER.", phoneId);
+  }
+
     // ------------------------------------------
   // SAISIE DU NOM DU CLIENT DEPUIS LE MODE CLASSIQUE
   // ------------------------------------------
@@ -1557,12 +2180,68 @@ if (interactiveId.startsWith('prod_')) {
         phoneId);
     }
 
+    const panierExistant = existingItems.length > 0;
+    if (!panierExistant && (!user.receipt_quota || user.receipt_quota <= 0)) {
+      return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
+    }
+
     await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
 
     if (invalidLines.length > 0) {
       await envoyerTexte(phone, `⚠️ Non reconnu : ${invalidLines.join(' / ')}`, phoneId);
     }
     return await envoyerBoutonsCart(phone, items, phoneId);
+  }
+
+  // Numéro payeur pawaPay saisi librement par le vendeur
+  if (conv && conv.step === 'PAWAPAY_CUSTOM_PAYER_PHONE' && text && PAWAPAY_ENABLED) {
+    const pack = conv.data && conv.data.pack;
+    if (!pack) {
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      return await envoyerMenuPrincipal(phone, user, phoneId);
+    }
+
+    const payerPhone = normaliserNumeroPaiementPawaPay(text);
+    if (payerPhone) {
+      return await demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone);
+    }
+
+    const attempts = ((conv.data && conv.data.attempts) || 0) + 1;
+    if (attempts >= 3) {
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      try {
+        await axios.post(
+          `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+          {
+            messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+            type: 'interactive',
+            interactive: {
+              type: 'button',
+              body: { text: 'Trop de numéros invalides.' },
+              action: { buttons: [{ type: 'reply', reply: { id: 'pawapay_cancel', title: 'Annuler' } }] }
+            }
+          },
+          { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+        );
+      } catch (err) {
+        console.error("Erreur annulation pawaPay:", err.response ? err.response.data : err.message);
+      }
+      return;
+    }
+
+    await supabase.from('conversations').update({
+      step: 'PAWAPAY_CUSTOM_PAYER_PHONE',
+      data: { pack, attempts }
+    }).eq('phone_number', phone);
+    return await envoyerTexte(phone,
+      "Ce numéro n'est pas valide. Écris-le comme ceci : 6XX XX XX XX",
+      phoneId);
+  }
+
+  // Panier catalogue en cours (CART_ACTIVE) : ne jamais basculer en Mode Express ni effacer la conversation
+  if (conv && conv.step === 'CART_ACTIVE' && text && text.includes(',')) {
+    await envoyerTexte(phone, "Tu as une vente en cours. Termine-la ou annule-la avec les boutons.", phoneId);
+    return await envoyerBoutonsCart(phone, conv.data.items, phoneId);
   }
 
   // ------------------------------------------
@@ -1688,6 +2367,57 @@ app.post('/webhook', verifierSignatureMeta, (req, res) => {
     res.sendStatus(404);
   }
 });
+
+// ==========================================
+// ROUTES CALLBACK PAWAPAY
+// ==========================================
+// Aucune de ces routes ne passe par verifierSignatureMeta (propre à Meta) — l'authentification
+// se fait uniquement en comparant :secret à PAWAPAY_CALLBACK_SECRET.
+
+// POST : callback de dépôt — seul callback qui revérifie le statut et crédite (idempotent)
+app.post('/pawapay/callback/deposits/:secret', (req, res) => {
+  if (!PAWAPAY_CALLBACK_SECRET || req.params.secret !== PAWAPAY_CALLBACK_SECRET) {
+    return res.sendStatus(404);
+  }
+  res.sendStatus(200);
+
+  const depositId = req.body && req.body.depositId;
+  if (!depositId) {
+    console.error("Callback dépôt pawaPay reçu sans depositId:", req.body);
+    return;
+  }
+  traiterDepotFinalise(depositId).catch(err => {
+    console.error("❌ Erreur traitement callback dépôt pawaPay:", err);
+  });
+});
+
+// POST : callback de checkout — journalisé uniquement, ne crédite rien (le flux de recharge n'utilise pas les Checkouts pawaPay)
+app.post('/pawapay/callback/checkouts/:secret', (req, res) => {
+  if (!PAWAPAY_CALLBACK_SECRET || req.params.secret !== PAWAPAY_CALLBACK_SECRET) {
+    return res.sendStatus(404);
+  }
+  console.log("Callback checkout pawaPay reçu (journalisation uniquement):", JSON.stringify(req.body));
+  res.sendStatus(200);
+});
+
+// POST : callback de remboursement — journalisé uniquement, ne crédite rien
+app.post('/pawapay/callback/refunds/:secret', (req, res) => {
+  if (!PAWAPAY_CALLBACK_SECRET || req.params.secret !== PAWAPAY_CALLBACK_SECRET) {
+    return res.sendStatus(404);
+  }
+  console.log("Callback refund pawaPay reçu (journalisation uniquement):", JSON.stringify(req.body));
+  res.sendStatus(200);
+});
+
+// Filet de sécurité : seul mécanisme de minuterie pour les paiements pawaPay en attente (si aucun
+// callback n'arrive). verifierPaiementsPawapayEnAttente protège elle-même contre le chevauchement.
+if (PAWAPAY_ENABLED) {
+  setInterval(() => {
+    verifierPaiementsPawapayEnAttente().catch(err => {
+      console.error("❌ Erreur filet de sécurité pawaPay:", err);
+    });
+  }, 60 * 1000);
+}
 
 // START SERVER
 app.listen(PORT, () => {

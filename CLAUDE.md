@@ -20,7 +20,8 @@ B-Ticket est un bot WhatsApp qui transforme une vente déclarée en quelques sec
 - `products` — id (clé primaire auto-générée), user_phone (identifie le vendeur propriétaire), name, price. Les deux colonnes `id` et `user_phone` coexistent et sont toutes les deux légitimes — ne pas supposer qu'une seule des deux existe.
 - `sales` — id, user_id (contient en fait le phone_number du vendeur, malgré le nom de la colonne), client_name, total_amount, items (jsonb), created_at
 - `conversations` — phone_number (clé), step, data (jsonb) — état de la conversation en cours
-- `recharge_requests` — id, phone_number, payer_name, amount, status
+- `recharge_requests` — id, phone_number, payer_name, amount, status (flux manuel : preuve de paiement + validation admin)
+- `recharge_payments` — id, deposit_id (UUID généré par nous, unique), phone_number (vendeur), payer_phone, pack_credits, amount, currency, provider, status, created_at, credited_at. `status` ∈ `pending` / `completed` / `failed` / `expired` — flux automatique pawaPay (voir section dédiée ci-dessous)
 
 ## Bug récurrent à ne JAMAIS réintroduire
 
@@ -43,6 +44,15 @@ Ne pas confondre avec `products`, qui a bien sa propre colonne `id` (légitime, 
 - **Admin** : aucune notification poussée par le bot pour les inscriptions ou recharges (coûte de l'argent et peut échouer hors fenêtre des 24h WhatsApp) — l'admin consulte activement via la commande `ATTENTE`, qui affiche une liste interactive avec boutons de validation en un tap
 - **Recharge** : le vendeur envoie *nom du payeur, montant* après paiement au code marchand Orange Money ; l'admin sélectionne la demande dans `ATTENTE`, voit le calcul automatique en crédits (montant ÷ `TARIF_REF_FCFA`), confirme d'un tap
 - **Catalogue** : le vendeur peut négocier un prix différent du prix catalogue à la vente (jamais écrit dans `products`, seulement dans `sales.items`) ; le catalogue peut aussi s'auto-alimenter depuis le Mode Express
+
+## Recharge automatique par mobile money (pawaPay)
+
+- **Table** : `recharge_payments` (voir "Tables Supabase" ci-dessus). Cycle de statuts : `pending` (dépôt initié, en attente de confirmation) → `completed` (crédité) ou `failed` (paiement refusé/échoué côté pawaPay) ; ou `expired` si aucune confirmation n'est arrivée dans le délai du filet de sécurité périodique.
+- **`expired` n'est pas un statut final** : un paiement expiré chez nous peut encore être confirmé et crédité par pawaPay — le filet de sécurité continue à le revérifier silencieusement (sans rejouer la logique ni le message d'expiration) pendant **48 heures** après sa création, avant d'arrêter de le relire.
+- **Règle stricte sur le crédit du solde** : un crédit de `receipt_quota` déclenché par un paiement pawaPay ne se fait **jamais** par une lecture du solde puis une écriture séparées (risque de double crédit en cas d'appels concurrents — callback et filet de sécurité peuvent se chevaucher). Il passe **toujours** par la fonction SQL `credit_recharge(p_deposit_id)`, qui met à jour le paiement et crédite le solde dans une seule transaction atomique, et renvoie `null` si le paiement a déjà été traité par un autre appel.
+- **SQL versionné** dans `sql/` (`recharge_payments.sql`, `credit_recharge.sql`) — copies du SQL exécuté manuellement sur Supabase ; ce ne sont pas des migrations automatiques, toute modification doit être ré-exécutée à la main.
+- **Variables d'environnement pawaPay** : `PAWAPAY_API_TOKEN`, `PAWAPAY_BASE_URL` (sandbox : `https://api.sandbox.pawapay.io`, production : `https://api.pawapay.io`), `PAWAPAY_ENABLED` (`true`/`false` — bascule entre ce flux automatique et le flux manuel existant via `recharge_requests`), `PAWAPAY_CALLBACK_SECRET`, `WHATSAPP_PHONE_NUMBER_ID` (nécessaire pour qu'un callback pawaPay ou le filet de sécurité puisse envoyer un message WhatsApp, hors de toute réponse à un webhook Meta entrant).
+- **Callbacks pawaPay** : trois routes `POST /pawapay/callback/<deposits|checkouts|refunds>/:secret`. L'authentification se fait uniquement en comparant `:secret` à `PAWAPAY_CALLBACK_SECRET` (404 sinon, sans rien traiter) — ces routes ne passent **jamais** par `verifierSignatureMeta`, qui reste propre au webhook Meta (`/webhook`, non concerné). Seule la route `deposits` revérifie le statut auprès de pawaPay et crédite réellement (via `credit_recharge`) ; `checkouts` et `refunds` journalisent uniquement, sans jamais créditer.
 
 ## Règles de travail pour Claude Code
 
