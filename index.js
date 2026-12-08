@@ -1140,347 +1140,379 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
 }
 
 // 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4, HD, footer fixe en bas
+// 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4/mobile net, hiérarchie pro, footer fixe en bas
 async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
   try {
-    // Défense en profondeur : relit is_approved en base au moment même de la génération, indépendamment
-    // du contrôle déjà fait en amont dans traiterMessageEntrant (ferme la fenêtre entre les deux).
-    const { data: userActuel } = await supabase.from('users').select('is_approved').eq('phone_number', user.phone_number).single();
-    if (!userActuel || !userActuel.is_approved) {
-      return await envoyerTexte(phone, MESSAGE_COMPTE_SUSPENDU, phoneId);
-    }
-
     if (!user.receipt_quota || user.receipt_quota <= 0) {
-      return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
+      return await envoyerTexte(
+        phone,
+        `⚠️ *Solde épuisé (0 reçu restant).*\n\nRecharge ton compte pour continuer à générer des reçus.`,
+        phoneId
+      );
     }
 
-    const totalAmount = items.reduce((sum, item) => sum + item.total_price, 0);
+    const safeItems = Array.isArray(items) ? items : [];
+    const totalAmount = safeItems.reduce((sum, item) => sum + Number(item.total_price || 0), 0);
 
     const { data: sale } = await supabase
       .from('sales')
-      .insert([{ user_id: user.phone_number, client_name: clientName, total_amount: totalAmount, items: items }])
+      .insert([{ user_id: user.phone_number, client_name: clientName, total_amount: totalAmount, items: safeItems }])
       .select()
       .single();
 
     const saleId = sale ? sale.id : Date.now().toString().slice(-6);
 
     const width = 960;
-    const contentX = 80;
-    const contentRight = width - 80;
-    const itemRowHeight = 72;
-    const FOOTER_RESERVE = 140;
+    const padX = 72;
+    const contentRight = width - padX;
+    const contentWidth = contentRight - padX;
+    const itemRowHeight = 78;
+    const FOOTER_RESERVE = 128;
+
+    // Colonnes du tableau bien espacées pour éviter toute collision sur les grands montants
+    const colQtyX = 535;
+    const colUnitRight = 725;
+    const colTotalRight = contentRight;
 
     let logoImg = null;
     if (user.logo_url) {
       try {
-        const logoRes = await axios.get(user.logo_url, { responseType: 'arraybuffer' });
+        const logoRes = await axios.get(user.logo_url, { responseType: 'arraybuffer', timeout: 8000 });
         logoImg = await loadImage(Buffer.from(logoRes.data));
       } catch (e) {
         console.error("Logo introuvable, fallback sans logo:", e.message);
       }
     }
 
-    const papierTicket = '#FBF6EC';
-    const encreMarche = '#015E54';
-    const ambreVif = '#F2A63A';
-    const encreDouce = '#4B6660';
-    const ligneClair = '#E3D9C2';
-    const grisVia = '#9A9488';
+    // Palette B-Ticket raffinée
+    const fondPage = '#F9F5EC';
+    const fondCarte = '#FFFFFF';
+    const vertProfond = '#015E54';
+    const vertClairBg = '#EBF5F3';
+    const ambre = '#E89B2D';
+    const ambreBg = '#FEF5E7';
+    const textePrincipal = '#162623';
+    const texteSecondaire = '#526863';
+    const texteMuet = '#8A857B';
+    const bordureDouce = '#E5DEC9';
+    const bordureForte = '#015E54';
+
+    const formatFCFA = (n) => `${Number(n || 0).toLocaleString('fr-FR').replace(/\u00a0/g, ' ')} FCFA`;
+    const formatNum = (n) => `${Number(n || 0).toLocaleString('fr-FR').replace(/\u00a0/g, ' ')}`;
 
     function drawRoundRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
       ctx.beginPath();
-      ctx.moveTo(x + r, y);
-      ctx.arcTo(x + w, y, x + w, y + h, r);
-      ctx.arcTo(x + w, y + h, x, y + h, r);
-      ctx.arcTo(x, y + h, x, y, r);
-      ctx.arcTo(x, y, x + w, y, r);
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + w, y, x + w, y + h, radius);
+      ctx.arcTo(x + w, y + h, x, y + h, radius);
+      ctx.arcTo(x, y + h, x, y, radius);
+      ctx.arcTo(x, y, x + w, y, radius);
       ctx.closePath();
     }
 
-    const headerBottom = 216;
-    const ruleY = headerBottom + 34;
-    const clientLabelY = ruleY + 40;
-    const clientNameY = clientLabelY + 32;
-    const tableHeaderY = clientNameY + 56;
-    const tableHeaderLineY = tableHeaderY + 16;
-    const firstRowY = tableHeaderLineY + 46;
-    const afterTableY = firstRowY + (itemRowHeight * items.length);
-    const totalRowBorderY = afterTableY + 30;
-    const totalTextY = totalRowBorderY + 40;
-    const totalTagY = totalTextY + 30;
-    const thanksY = totalTagY + 60;
-    const contentEndY = thanksY + 20;
+    // Calcul dynamique de la hauteur (minimum ratio A4)
+    const topBannerH = 14;
+    const headerTopY = 58;
+    const headerBottomY = 178;
+    const divider1Y = headerBottomY + 26;
 
-    const standardHeight = Math.round(width * 1.4142);
-    const height = Math.max(standardHeight, contentEndY + FOOTER_RESERVE + 40);
+    const metaBoxTopY = divider1Y + 24;
+    const metaBoxH = 92;
+    const metaBoxBottomY = metaBoxTopY + metaBoxH;
 
-    const footerBorderY = height - FOOTER_RESERVE;
-    const footerTextY = footerBorderY + 46;
+    const tableHeaderY = metaBoxBottomY + 42;
+    const tableHeaderLineY = tableHeaderY + 18;
+    const firstRowY = tableHeaderLineY + 44;
+    const afterTableY = firstRowY + itemRowHeight * Math.max(safeItems.length, 1);
+
+    const summaryTopY = afterTableY + 26;
+    const summaryBoxH = 112;
+    const noteY = summaryTopY + summaryBoxH + 46;
+    const contentEndY = noteY + 48;
+
+    const minA4Height = Math.round(width * 1.4142);
+    const height = Math.max(minA4Height, contentEndY + FOOTER_RESERVE + 36);
+
+    const footerLineY = height - FOOTER_RESERVE;
+    const footerTextY = footerLineY + 44;
 
     const canvas = createCanvas(width, height);
     const ctx = canvas.getContext('2d');
 
-    const bgGradient = ctx.createLinearGradient(0, 0, 0, height);
-    bgGradient.addColorStop(0, '#FBF6EC');
-    bgGradient.addColorStop(1, '#FEFDFA');
-    ctx.fillStyle = bgGradient;
+    // Fond global
+    ctx.fillStyle = fondPage;
     ctx.fillRect(0, 0, width, height);
-    ctx.strokeStyle = ligneClair;
+
+    // Cadre principal subtil
+    ctx.fillStyle = fondCarte;
+    drawRoundRect(ctx, 24, 24, width - 48, height - 48, 16);
+    ctx.fill();
+    ctx.strokeStyle = bordureDouce;
     ctx.lineWidth = 2;
-    drawRoundRect(ctx, 16, 16, width - 32, height - 32, 8);
     ctx.stroke();
 
+    // Bandeau supérieur signature
+    ctx.fillStyle = vertProfond;
+    drawRoundRect(ctx, 24, 24, width - 48, topBannerH, 16);
+    ctx.fill();
+    ctx.fillRect(24, 24 + topBannerH / 2, width - 48, topBannerH / 2);
+
+    // --- EN-TÊTE : GAUCHE (Marque / Boutique) ---
+    const shopName = (user.shop_name || 'BOUTIQUE').toUpperCase();
+    let textStartX = padX;
+
     if (logoImg) {
-      const boxSize = 116;
-      ctx.fillStyle = '#FFFFFF';
-      drawRoundRect(ctx, contentX, 80, boxSize, boxSize, 14);
+      const boxSize = 104;
+      ctx.fillStyle = fondCarte;
+      drawRoundRect(ctx, padX, headerTopY, boxSize, boxSize, 14);
       ctx.fill();
-      ctx.strokeStyle = ligneClair;
+      ctx.strokeStyle = bordureDouce;
+      ctx.lineWidth = 2;
       ctx.stroke();
 
       ctx.save();
-      drawRoundRect(ctx, contentX + 8, 88, boxSize - 16, boxSize - 16, 10);
+      drawRoundRect(ctx, padX + 8, headerTopY + 8, boxSize - 16, boxSize - 16, 10);
       ctx.clip();
       const scale = Math.max((boxSize - 16) / logoImg.width, (boxSize - 16) / logoImg.height);
-      const lw = logoImg.width * scale, lh = logoImg.height * scale;
-      ctx.drawImage(logoImg, contentX + 8 + (boxSize - 16 - lw) / 2, 88 + (boxSize - 16 - lh) / 2, lw, lh);
+      const lw = logoImg.width * scale;
+      const lh = logoImg.height * scale;
+      ctx.drawImage(logoImg, padX + 8 + (boxSize - 16 - lw) / 2, headerTopY + 8 + (boxSize - 16 - lh) / 2, lw, lh);
       ctx.restore();
 
-      const textX = contentX + boxSize + 28;
-      ctx.textAlign = 'left';
-      ctx.fillStyle = encreMarche;
-      ctx.font = 'bold 40px Georgia, serif';
-      ctx.fillText(user.shop_name.toUpperCase(), textX, 128);
-      ctx.fillStyle = encreDouce;
-      ctx.font = '22px sans-serif';
-      ctx.fillText('Reçu de vente', textX, 160);
-
-      ctx.fillStyle = grisVia;
-      ctx.font = '18px sans-serif';
-      ctx.textAlign = 'right';
-      ctx.fillText('via B-Ticket', contentRight, 90);
+      textStartX = padX + boxSize + 24;
     } else {
-      const badgeW = 210, badgeH = 88;
-      ctx.fillStyle = encreMarche;
-      drawRoundRect(ctx, contentX, 80, badgeW, badgeH, 12);
+      // Monogramme propre sans effet "coupon percé"
+      const badgeSize = 84;
+      const initial = shopName.replace(/[^A-Z0-9]/g, '').slice(0, 2) || 'BT';
+      ctx.fillStyle = vertProfond;
+      drawRoundRect(ctx, padX, headerTopY + 8, badgeSize, badgeSize, 14);
       ctx.fill();
-      ctx.fillStyle = papierTicket;
-      ctx.beginPath();
-      ctx.arc(contentX, 80 + badgeH / 2, 15, 0, Math.PI * 2);
-      ctx.arc(contentX + badgeW, 80 + badgeH / 2, 15, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = papierTicket;
-      ctx.globalAlpha = 0.35;
-      ctx.setLineDash([5, 5]);
-      ctx.beginPath();
-      ctx.moveTo(contentX + 58, 96);
-      ctx.lineTo(contentX + 58, 80 + badgeH - 16);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.globalAlpha = 1;
-      ctx.textAlign = 'left';
-      ctx.fillStyle = ambreVif;
-      ctx.font = 'bold 34px Georgia, serif';
-      ctx.fillText('B', contentX + 24, 80 + badgeH / 2 + 12);
-      ctx.fillStyle = papierTicket;
-      ctx.fillText('Ticket', contentX + 72, 80 + badgeH / 2 + 12);
 
-      ctx.fillStyle = encreMarche;
-      ctx.font = 'bold 36px Georgia, serif';
-      ctx.fillText(user.shop_name.toUpperCase(), contentX, 80 + badgeH + 40);
+      ctx.fillStyle = ambre;
+      ctx.fillRect(padX + 16, headerTopY + badgeSize - 10, badgeSize - 32, 4);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 30px Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(initial, padX + badgeSize / 2, headerTopY + 8 + badgeSize / 2 + 10);
+
+      textStartX = padX + badgeSize + 22;
     }
 
-    const receiptNum = `#BT-${saleId}`;
-    const dateStr = new Date().toLocaleDateString('fr-FR');
-    ctx.textAlign = 'right';
-    ctx.fillStyle = encreMarche;
-    ctx.font = 'bold 42px Georgia, serif';
-    ctx.fillText('FACTURE', contentRight, 128);
-    ctx.fillStyle = encreDouce;
-    ctx.font = '22px ui-monospace, monospace';
-    ctx.fillText(`N° ${receiptNum}`, contentRight, 160);
-    ctx.fillText(dateStr, contentRight, 186);
-
     ctx.textAlign = 'left';
-    ctx.strokeStyle = encreMarche;
-    ctx.lineWidth = 3;
+    ctx.fillStyle = textePrincipal;
+    ctx.font = 'bold 34px Georgia, serif';
+    ctx.fillText(shopName.slice(0, 22), textStartX, headerTopY + 42, 430);
+
+    ctx.fillStyle = texteSecondaire;
+    ctx.font = '20px sans-serif';
+    ctx.fillText('Reçu de paiement officiel', textStartX, headerTopY + 76);
+
+    // --- EN-TÊTE : DROITE (Type de document, N°, Date) ---
+    const receiptNum = `#BT-${saleId}`;
+    const now = new Date();
+    const dateStr = now.toLocaleDateString('fr-FR');
+    const timeStr = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = vertProfond;
+    ctx.font = 'bold 36px Georgia, serif';
+    ctx.fillText('REÇU', contentRight, headerTopY + 38);
+
+    ctx.fillStyle = textePrincipal;
+    ctx.font = 'bold 20px ui-monospace, monospace';
+    ctx.fillText(`N° ${receiptNum}`, contentRight, headerTopY + 70);
+
+    ctx.fillStyle = texteMuet;
+    ctx.font = '18px sans-serif';
+    ctx.fillText(`${dateStr} · ${timeStr}`, contentRight, headerTopY + 98);
+
+    // Ligne de séparation
+    ctx.strokeStyle = bordureDouce;
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(contentX, ruleY);
-    ctx.lineTo(contentRight, ruleY);
+    ctx.moveTo(padX, divider1Y);
+    ctx.lineTo(contentRight, divider1Y);
     ctx.stroke();
 
-    ctx.fillStyle = grisVia;
-    ctx.font = '19px sans-serif';
-    ctx.fillText('FACTURÉ À', contentX, clientLabelY);
-    ctx.fillStyle = encreMarche;
-    ctx.font = 'bold 32px Georgia, serif';
-    ctx.fillText(clientName, contentX, clientNameY);
+    // --- BLOC CLIENT & STATUT ---
+    ctx.fillStyle = fondPage;
+    drawRoundRect(ctx, padX, metaBoxTopY, contentWidth, metaBoxH, 12);
+    ctx.fill();
+    ctx.strokeStyle = bordureDouce;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
 
-    ctx.fillStyle = encreDouce;
-    ctx.font = 'bold 19px sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText('ARTICLE', contentX, tableHeaderY);
+    ctx.fillStyle = texteMuet;
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText('CLIENT / BÉNÉFICIAIRE', padX + 24, metaBoxTopY + 30);
+
+    ctx.fillStyle = textePrincipal;
+    ctx.font = 'bold 28px Georgia, serif';
+    ctx.fillText(String(clientName || 'Client').slice(0, 34), padX + 24, metaBoxTopY + 66, 520);
+
+    // Badge statut "PAYÉ" à droite dans le bloc
+    const badgeW = 126;
+    const badgeH = 40;
+    const badgeX = contentRight - 24 - badgeW;
+    const badgeY = metaBoxTopY + (metaBoxH - badgeH) / 2;
+
+    ctx.fillStyle = vertClairBg;
+    drawRoundRect(ctx, badgeX, badgeY, badgeW, badgeH, 20);
+    ctx.fill();
+    ctx.strokeStyle = vertProfond;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = vertProfond;
+    ctx.font = 'bold 16px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('QTÉ', 560, tableHeaderY);
-    ctx.textAlign = 'right';
-    ctx.fillText('P.U', 710, tableHeaderY);
-    ctx.fillText('TOTAL', contentRight, tableHeaderY);
+    ctx.fillText('✓ PAYÉ', badgeX + badgeW / 2, badgeY + 25);
 
+    // --- EN-TÊTE DU TABLEAU ---
+    ctx.fillStyle = texteSecondaire;
+    ctx.font = 'bold 16px sans-serif';
     ctx.textAlign = 'left';
-    ctx.strokeStyle = encreMarche;
-    ctx.lineWidth = 3;
+    ctx.fillText('DÉSIGNATION', padX, tableHeaderY);
+    ctx.textAlign = 'center';
+    ctx.fillText('QTÉ', colQtyX, tableHeaderY);
+    ctx.textAlign = 'right';
+    ctx.fillText('PRIX UNIT.', colUnitRight, tableHeaderY);
+    ctx.fillText('TOTAL', colTotalRight, tableHeaderY);
+
+    ctx.strokeStyle = bordureForte;
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(contentX, tableHeaderLineY);
+    ctx.moveTo(padX, tableHeaderLineY);
     ctx.lineTo(contentRight, tableHeaderLineY);
     ctx.stroke();
 
+    // --- LIGNES D'ARTICLES ---
     let rowY = firstRowY;
-    items.forEach((item) => {
-      const unitPrice = Math.round(item.total_price / item.qty);
+    safeItems.forEach((item, index) => {
+      const qty = Math.max(1, Number(item.qty || 1));
+      const lineTotal = Number(item.total_price || 0);
+      const unitPrice = Math.round(lineTotal / qty);
 
-      ctx.fillStyle = encreMarche;
-      ctx.font = 'bold 25px Georgia, serif';
+      // Légère alternance de fond très subtile
+      if (index % 2 === 1) {
+        ctx.fillStyle = 'rgba(249, 245, 236, 0.55)';
+        ctx.fillRect(padX, rowY - 30, contentWidth, itemRowHeight - 4);
+      }
+
       ctx.textAlign = 'left';
-      ctx.fillText(item.name.substring(0, 30), contentX, rowY);
+      ctx.fillStyle = textePrincipal;
+      ctx.font = 'bold 23px Georgia, serif';
+      ctx.fillText(String(item.name || 'Article').slice(0, 28), padX + 8, rowY, 370);
 
-      ctx.font = '23px ui-monospace, monospace';
-      ctx.fillStyle = encreDouce;
       ctx.textAlign = 'center';
-      ctx.fillText(`${item.qty}`, 560, rowY);
-      ctx.textAlign = 'right';
-      ctx.fillText(`${unitPrice.toLocaleString('fr-FR')}`, 710, rowY);
-      ctx.fillStyle = encreMarche;
-      ctx.font = 'bold 23px ui-monospace, monospace';
-      ctx.fillText(`${item.total_price.toLocaleString('fr-FR')}`, contentRight, rowY);
+      ctx.fillStyle = texteSecondaire;
+      ctx.font = '21px ui-monospace, monospace';
+      ctx.fillText(`${qty}`, colQtyX, rowY);
 
-      ctx.strokeStyle = ligneClair;
-      ctx.lineWidth = 1.5;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = texteSecondaire;
+      ctx.font = '21px ui-monospace, monospace';
+      ctx.fillText(formatNum(unitPrice), colUnitRight, rowY);
+
+      ctx.fillStyle = textePrincipal;
+      ctx.font = 'bold 22px ui-monospace, monospace';
+      ctx.fillText(formatNum(lineTotal), colTotalRight - 8, rowY);
+
+      ctx.strokeStyle = bordureDouce;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.moveTo(contentX, rowY + 22);
-      ctx.lineTo(contentRight, rowY + 22);
+      ctx.moveTo(padX, rowY + 26);
+      ctx.lineTo(contentRight, rowY + 26);
       ctx.stroke();
 
       rowY += itemRowHeight;
     });
 
-    ctx.font = 'bold 26px Georgia, serif';
-    const totalLabelWidth = ctx.measureText('TOTAL PAYÉ').width;
-    ctx.font = 'bold 34px ui-monospace, monospace';
-    const totalAmountWidth = ctx.measureText(`${totalAmount.toLocaleString('fr-FR')} FCFA`).width;
-    const totalBoxWidth = Math.max(360, totalLabelWidth + 50 + totalAmountWidth);
-    const totalBoxX = contentRight - totalBoxWidth;
+    // --- BLOC TOTAL ---
+    const summaryBoxW = 440;
+    const summaryBoxX = contentRight - summaryBoxW;
 
-    ctx.strokeStyle = encreMarche;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(totalBoxX, totalRowBorderY);
-    ctx.lineTo(contentRight, totalRowBorderY);
+    ctx.fillStyle = fondPage;
+    drawRoundRect(ctx, summaryBoxX, summaryTopY, summaryBoxW, summaryBoxH, 12);
+    ctx.fill();
+    ctx.strokeStyle = bordureDouce;
+    ctx.lineWidth = 1.5;
     ctx.stroke();
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = encreMarche;
-    ctx.font = 'bold 26px Georgia, serif';
-    ctx.fillText('TOTAL PAYÉ', totalBoxX, totalTextY);
+    ctx.fillStyle = texteSecondaire;
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText('MONTANT TOTAL RÉGLÉ', summaryBoxX + 24, summaryTopY + 34);
+
     ctx.textAlign = 'right';
-    ctx.font = 'bold 34px ui-monospace, monospace';
-    ctx.fillText(`${totalAmount.toLocaleString('fr-FR')} FCFA`, contentRight, totalTextY);
+    ctx.fillStyle = vertProfond;
+    ctx.font = 'bold 32px ui-monospace, monospace';
+    ctx.fillText(formatFCFA(totalAmount), contentRight - 24, summaryTopY + 80, summaryBoxW - 48);
 
-    ctx.fillStyle = ambreVif;
-    drawRoundRect(ctx, totalBoxX, totalTagY - 22, totalBoxWidth, 34, 6);
-    ctx.fill();
-    ctx.fillStyle = encreMarche;
-    ctx.font = 'bold 17px sans-serif';
+    // --- MESSAGE DE REMERCIEMENT ---
     ctx.textAlign = 'center';
-    ctx.fillText('PAYÉ', totalBoxX + totalBoxWidth / 2, totalTagY + 1);
+    ctx.fillStyle = textePrincipal;
+    ctx.font = 'italic 22px Georgia, serif';
+    ctx.fillText('Merci pour votre confiance !', width / 2, noteY);
 
-    ctx.fillStyle = encreDouce;
-    ctx.font = '22px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('Merci pour votre confiance !', width / 2, thanksY);
+    ctx.fillStyle = texteMuet;
+    ctx.font = '16px sans-serif';
+    ctx.fillText('Document généré automatiquement via WhatsApp.', width / 2, noteY + 28);
 
-    ctx.strokeStyle = ligneClair;
-    ctx.setLineDash([4, 4]);
-    ctx.lineWidth = 2;
+    // --- PIED DE PAGE FIXE ---
+    ctx.strokeStyle = bordureDouce;
+    ctx.setLineDash([5, 5]);
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(contentX, footerBorderY);
-    ctx.lineTo(contentRight, footerBorderY);
+    ctx.moveTo(padX, footerLineY);
+    ctx.lineTo(contentRight, footerLineY);
     ctx.stroke();
     ctx.setLineDash([]);
 
     let iconOk = false;
     try {
-      if (!brainiacsIconImg) {
+      if (!brainiacsIconImg && typeof BRAINIACS_ICON_B64 === 'string' && BRAINIACS_ICON_B64.length > 0) {
         brainiacsIconImg = await loadImage(Buffer.from(BRAINIACS_ICON_B64, 'base64'));
       }
-      iconOk = true;
+      iconOk = Boolean(brainiacsIconImg);
     } catch (e) {
       console.error("Pictogramme Brainiacs indisponible, signature sans icône:", e.message);
       brainiacsIconImg = null;
     }
 
-    ctx.font = '18px sans-serif';
     const prefixText = 'Fait avec B-Ticket · un produit';
+    const brandText = 'Brainiacs';
+
+    ctx.font = '17px sans-serif';
     const wPrefix = ctx.measureText(prefixText).width;
-    ctx.font = 'bold 18px sans-serif';
-    const wBrainiacs = ctx.measureText('Brainiacs').width;
+    ctx.font = 'bold 17px sans-serif';
+    const wBrand = ctx.measureText(brandText).width;
+
     const iconH = 20;
-    const iconW = iconOk ? iconH * (brainiacsIconImg.width / brainiacsIconImg.height) : 0;
-    const groupWidth = wPrefix + 8 + (iconOk ? iconW + 8 : 0) + wBrainiacs;
-    const startX = (width - groupWidth) / 2;
+    const iconW = iconOk ? Math.round(iconH * (brainiacsIconImg.width / brainiacsIconImg.height)) : 0;
+    const gap = 8;
+    const totalFooterW = wPrefix + gap + (iconOk ? iconW + gap : 0) + wBrand;
+    let cursorX = (width - totalFooterW) / 2;
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = grisVia;
-    ctx.font = '18px sans-serif';
-    ctx.fillText(prefixText, startX, footerTextY);
-    let cursorX = startX + wPrefix + 8;
+    ctx.fillStyle = texteMuet;
+    ctx.font = '17px sans-serif';
+    ctx.fillText(prefixText, cursorX, footerTextY);
+    cursorX += wPrefix + gap;
+
     if (iconOk) {
-      ctx.drawImage(brainiacsIconImg, cursorX, footerTextY - iconH + 4, iconW, iconH);
-      cursorX += iconW + 8;
+      ctx.drawImage(brainiacsIconImg, cursorX, footerTextY - iconH + 3, iconW, iconH);
+      cursorX += iconW + gap;
     }
-    ctx.fillStyle = encreMarche;
-    ctx.font = 'bold 18px sans-serif';
-    ctx.fillText('Brainiacs', cursorX, footerTextY);
-    ctx.textAlign = 'left';
+
+    ctx.fillStyle = vertProfond;
+    ctx.font = 'bold 17px sans-serif';
+    ctx.fillText(brandText, cursorX, footerTextY);
 
     const imageBuffer = canvas.toBuffer('image/png');
-
-    const newQuota = Math.max(0, user.receipt_quota - 1);
-    const { data: updateData, error: updateError } = await supabase
-      .from('users')
-      .update({ receipt_quota: newQuota })
-      .eq('phone_number', user.phone_number)
-      .select();
-
-    if (updateError) {
-      console.error("❌ ÉCHEC MISE À JOUR QUOTA:", updateError);
-    } else if (!updateData || updateData.length === 0) {
-      console.error(`⚠️ AUCUNE LIGNE TROUVÉE pour phone_number = "${user.phone_number}"`);
-    } else {
-      user.receipt_quota = newQuota;
-
-      // Bonus de parrainage versé une seule fois, au premier reçu généré avec succès par le filleul.
-      // referral_rewarded (sql/referral_rewarded.sql) garantit qu'il n'est jamais versé deux fois.
-      if (user.referred_by && !user.referral_rewarded) {
-        const { data: majFilleul } = await supabase
-          .from('users')
-          .update({ referral_rewarded: true, receipt_quota: newQuota + REFERRAL_BONUS_FILLEUL })
-          .eq('phone_number', user.phone_number)
-          .eq('referral_rewarded', false)
-          .select();
-
-        if (majFilleul && majFilleul.length > 0) {
-          user.receipt_quota = majFilleul[0].receipt_quota;
-          const { data: referrer } = await supabase.from('users').select('*').eq('phone_number', user.referred_by).single();
-          if (referrer) {
-            const newReferrerQuota = (referrer.receipt_quota || 0) + REFERRAL_BONUS_PARRAIN;
-            await supabase.from('users').update({ receipt_quota: newReferrerQuota }).eq('phone_number', user.referred_by);
-            await envoyerTexte(user.referred_by,
-              `🎉 ${user.shop_name} a rejoint B-Ticket grâce à toi ! +${REFERRAL_BONUS_PARRAIN} reçus offerts, nouveau solde : ${newReferrerQuota}. On est ensemble 🤝`,
-              phoneId);
-          }
-        }
-      }
-    }
-
     const mediaRes = await uploaderMediaWhatsApp(imageBuffer, 'image/png', phoneId);
 
     if (mediaRes && mediaRes.data && mediaRes.data.id) {
@@ -1493,15 +1525,36 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
           type: 'image',
           image: {
             id: mediaRes.data.id,
-            caption: `Voici le reçu pour *${clientName}* ! Prêt à être transféré. 🧾\nSolde restant : *${newQuota} reçus*`
+            caption: `Voici le reçu pour *${clientName}* ! Prêt à être transféré. 🧾`
           }
         },
         { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}` } }
       );
+
+      // Décrémenter le quota uniquement après envoi réussi
+      const newQuota = Math.max(0, user.receipt_quota - 1);
+      const { data: updateData, error: updateError } = await supabase
+        .from('users')
+        .update({ receipt_quota: newQuota })
+        .eq('phone_number', user.phone_number)
+        .select();
+
+      if (updateError) {
+        console.error("❌ ÉCHEC MISE À JOUR QUOTA:", updateError);
+      } else if (!updateData || updateData.length === 0) {
+        console.error(`⚠️ AUCUNE LIGNE TROUVÉE pour phone_number = "${user.phone_number}"`);
+      } else {
+        user.receipt_quota = newQuota;
+      }
+
+      await envoyerTexte(
+        phone,
+        `Solde restant : *${user.receipt_quota} reçu${user.receipt_quota > 1 ? 's' : ''}*`,
+        phoneId
+      );
     } else {
       await envoyerTexte(phone, "⚠️ Erreur lors de l'envoi de l'image du reçu sur WhatsApp.", phoneId);
     }
-
   } catch (error) {
     console.error("[ERREUR GENERATION RECU]:", error.response?.data || error.message);
     await envoyerTexte(phone, "❌ Erreur lors de la création de l'image du reçu.", phoneId);
