@@ -21,8 +21,7 @@ const PAWAPAY_PACKS = [
 ];
 const PAWAPAY_PROVIDERS = { MTN: 'MTN_MOMO_CMR', ORANGE: 'ORANGE_CMR' };
 const PAWAPAY_CURRENCY = 'XAF';
-// Délai avant la première vérification de statut si aucun callback n'est arrivé, et délai au-delà duquel on abandonne (expired)
-const PAWAPAY_RECHECK_AFTER_MS = 5 * 60 * 1000;
+// Délai au-delà duquel on abandonne (expired) un paiement toujours pending sans statut final
 const PAWAPAY_EXPIRE_AFTER_MS = 20 * 60 * 1000;
 
 const app = express();
@@ -808,19 +807,9 @@ async function lancerDepotPawaPayEtRepondre(phone, phoneId, user, pack, payerPho
       phoneId);
   }
 
-  // Rapproche le filet de sécurité pour ce dépôt précis (en plus du contrôle périodique, qui ne le
-  // considère qu'à partir de PAWAPAY_RECHECK_AFTER_MS) : deux relectures rapides, le crédit restant
-  // toujours via credit_recharge (idempotent) à l'intérieur de traiterDepotFinalise.
-  setTimeout(() => {
-    traiterDepotFinalise(depositId).catch(err => {
-      console.error("❌ Erreur relecture rapide (30s) pawaPay:", err);
-    });
-  }, 30 * 1000);
-  setTimeout(() => {
-    traiterDepotFinalise(depositId).catch(err => {
-      console.error("❌ Erreur relecture rapide (2min) pawaPay:", err);
-    });
-  }, 2 * 60 * 1000);
+  // Le dépôt tout juste initié est "pending" sans date de dernière vérification : il sera donc vérifié
+  // dès le prochain passage du polling unique (verifierPaiementsPawapayEnAttente, toutes les 60s) —
+  // aucun rappel ponctuel séparé n'est nécessaire.
 
   // ACCEPTED, ou statut incertain (ex: HTTP 500/UNKNOWN_ERROR) : on ne suppose jamais un échec ici,
   // le callback ou le filet de sécurité revérifieront auprès de pawaPay.
@@ -897,23 +886,31 @@ const PAWAPAY_NOT_FOUND_TIMEOUT_MS = 30 * 60 * 1000;
 const PAWAPAY_RECONCILIATION_RECHECK_MS = 20 * 60 * 1000; // rythme lent (15-30 min) pour un dépôt déjà vu en IN_RECONCILIATION
 const PAWAPAY_RECONCILIATION_EXPIRE_MS = 48 * 60 * 60 * 1000;
 
+// Protège contre le chevauchement : un passage ne démarre pas si le précédent tourne encore.
+let verificationPawapayEnCours = false;
+
 async function verifierPaiementsPawapayEnAttente() {
   if (!PAWAPAY_ENABLED) return;
+  if (verificationPawapayEnCours) return;
+  verificationPawapayEnCours = true;
 
-  const seuilRecheck = new Date(Date.now() - PAWAPAY_RECHECK_AFTER_MS).toISOString();
-  const { data: enAttente } = await supabase
-    .from('recharge_payments')
-    .select('*')
-    .eq('status', 'pending')
-    .lt('created_at', seuilRecheck);
+  try {
+    const { data: enAttente } = await supabase
+      .from('recharge_payments')
+      .select('*')
+      .eq('status', 'pending');
 
-  for (const paiement of (enAttente || [])) {
-    if (paiement.last_checked_at && (Date.now() - new Date(paiement.last_checked_at).getTime()) < PAWAPAY_RECONCILIATION_RECHECK_MS) {
-      continue; // déjà vu en IN_RECONCILIATION récemment : rythme lent, pas de nouvel appel pawaPay ce tick
-    }
+    for (const paiement of (enAttente || [])) {
+      // Un dépôt déjà vu en IN_RECONCILIATION (vendor_notified_at renseigné) est relu au rythme lent
+      // (20 min) via last_checked_at. Un dépôt pending "normal" (jamais vu en réconciliation) est
+      // toujours vérifié à chaque passage, quel que soit son dernier last_checked_at.
+      const dejaVuEnReconciliation = !!paiement.vendor_notified_at;
+      if (dejaVuEnReconciliation && paiement.last_checked_at && (Date.now() - new Date(paiement.last_checked_at).getTime()) < PAWAPAY_RECONCILIATION_RECHECK_MS) {
+        continue;
+      }
 
-    const statutReel = await traiterDepotFinalise(paiement.deposit_id);
-    await supabase.from('recharge_payments').update({ last_checked_at: new Date().toISOString() }).eq('deposit_id', paiement.deposit_id);
+      const statutReel = await traiterDepotFinalise(paiement.deposit_id);
+      await supabase.from('recharge_payments').update({ last_checked_at: new Date().toISOString() }).eq('deposit_id', paiement.deposit_id);
 
     if (statutReel === 'NOT_FOUND') {
       const tropVieuxNotFound = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_NOT_FOUND_TIMEOUT_MS;
@@ -1021,6 +1018,9 @@ async function verifierPaiementsPawapayEnAttente() {
 
   for (const paiement of (expiresRecents || [])) {
     await traiterDepotFinalise(paiement.deposit_id);
+  }
+  } finally {
+    verificationPawapayEnCours = false;
   }
 }
 
@@ -2428,13 +2428,14 @@ app.post('/pawapay/callback/refunds/:secret', (req, res) => {
   res.sendStatus(200);
 });
 
-// Filet de sécurité : si aucun callback n'arrive, revérifie périodiquement les paiements pawaPay en attente
+// Filet de sécurité : seul mécanisme de minuterie pour les paiements pawaPay en attente (si aucun
+// callback n'arrive). verifierPaiementsPawapayEnAttente protège elle-même contre le chevauchement.
 if (PAWAPAY_ENABLED) {
   setInterval(() => {
     verifierPaiementsPawapayEnAttente().catch(err => {
       console.error("❌ Erreur filet de sécurité pawaPay:", err);
     });
-  }, 2 * 60 * 1000);
+  }, 60 * 1000);
 }
 
 // START SERVER
