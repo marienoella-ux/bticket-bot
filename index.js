@@ -1141,6 +1141,13 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
 // 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4/mobile net, hiérarchie pro, footer fixe en bas
 async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
   try {
+    // Défense en profondeur : relit is_approved en base au moment même de la génération, indépendamment
+    // du contrôle déjà fait en amont dans traiterMessageEntrant (ferme la fenêtre entre les deux).
+    const { data: userActuel } = await supabase.from('users').select('is_approved').eq('phone_number', user.phone_number).single();
+    if (!userActuel || !userActuel.is_approved) {
+      return await envoyerTexte(phone, MESSAGE_COMPTE_SUSPENDU, phoneId);
+    }
+
     if (!user.receipt_quota || user.receipt_quota <= 0) {
       return await envoyerTexte(
         phone,
@@ -1543,6 +1550,29 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
         console.error(`⚠️ AUCUNE LIGNE TROUVÉE pour phone_number = "${user.phone_number}"`);
       } else {
         user.receipt_quota = newQuota;
+
+        // Bonus de parrainage versé une seule fois, au premier reçu généré avec succès par le filleul.
+        // referral_rewarded (sql/referral_rewarded.sql) garantit qu'il n'est jamais versé deux fois.
+        if (user.referred_by && !user.referral_rewarded) {
+          const { data: majFilleul } = await supabase
+            .from('users')
+            .update({ referral_rewarded: true, receipt_quota: newQuota + REFERRAL_BONUS_FILLEUL })
+            .eq('phone_number', user.phone_number)
+            .eq('referral_rewarded', false)
+            .select();
+
+          if (majFilleul && majFilleul.length > 0) {
+            user.receipt_quota = majFilleul[0].receipt_quota;
+            const { data: referrer } = await supabase.from('users').select('*').eq('phone_number', user.referred_by).single();
+            if (referrer) {
+              const newReferrerQuota = (referrer.receipt_quota || 0) + REFERRAL_BONUS_PARRAIN;
+              await supabase.from('users').update({ receipt_quota: newReferrerQuota }).eq('phone_number', user.referred_by);
+              await envoyerTexte(user.referred_by,
+                `🎉 ${user.shop_name} a rejoint B-Ticket grâce à toi ! +${REFERRAL_BONUS_PARRAIN} reçus offerts, nouveau solde : ${newReferrerQuota}. On est ensemble 🤝`,
+                phoneId);
+            }
+          }
+        }
       }
 
       await envoyerTexte(
