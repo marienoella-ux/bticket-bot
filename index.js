@@ -1025,7 +1025,7 @@ async function envoyerListeAttente(phone, phoneId) {
     sections.push({
       title: 'Comptes bloqués',
       rows: pendingUsers.map(u => ({
-        id: `approve_${u.phone_number}`,
+        id: `unblock_${u.phone_number}`,
         title: u.shop_name.substring(0, 24),
         description: `${u.first_name || ''} · ${u.phone_number}`
       }))
@@ -1592,13 +1592,13 @@ async function traiterMessageEntrant(phone, text, interactiveId, phoneId, imageI
   // MODULE ADMINISTRATEUR
   // ------------------------------------------
   if (phone === ADMIN_PHONE) {
-if (interactiveId && interactiveId.startsWith('approve_')) {
-  const targetPhone = interactiveId.replace('approve_', '');
-  const resultat = await approuverVendeur(targetPhone, QUOTA_DEFAUT_APPROBATION, phoneId);
-  if (!resultat) {
-    return await envoyerTexte(phone, `⚠️ ${targetPhone} déjà approuvé ou introuvable.`, phoneId);
+if (interactiveId && interactiveId.startsWith('unblock_')) {
+  const targetPhone = interactiveId.replace('unblock_', '');
+  const { data: maj } = await supabase.from('users').update({ is_approved: true }).eq('phone_number', targetPhone).select();
+  if (!maj || maj.length === 0) {
+    return await envoyerTexte(phone, `Aucun vendeur trouvé avec le numéro ${targetPhone}.`, phoneId);
   }
-  return await envoyerTexte(phone, `✅ ${targetPhone} validé avec ${resultat.welcomeQuota} reçus.`, phoneId);
+  return await envoyerTexte(phone, `Compte ${targetPhone} débloqué.`, phoneId);
 }
 
     if (interactiveId && interactiveId.startsWith('block_')) {
@@ -1710,21 +1710,6 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       return await envoyerListeAttente(phone, phoneId);
     }
 
-    if (textUpper.startsWith('VALIDER')) {
-      const parts = text.split(' ');
-      if (parts.length >= 3) {
-        const targetPhone = parts[1].replace(/[^0-9]/g, '');
-        const quota = parseInt(parts[2], 10);
-        if (!isNaN(quota)) {
-          const resultat = await approuverVendeur(targetPhone, quota, phoneId);
-          if (!resultat) {
-            return await envoyerTexte(phone, `⚠️ ${targetPhone} déjà approuvé ou introuvable.`, phoneId);
-          }
-          return await envoyerTexte(phone, `✅ Compte ${targetPhone} approuvé avec ${resultat.welcomeQuota} reçus.`, phoneId);
-        }
-      }
-    }
-
     if (textUpper.startsWith('RECHARGE')) {
       const parts = text.split(' ');
       if (parts.length >= 3) {
@@ -1755,7 +1740,8 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       }
     }
 
-    if (textUpper.startsWith('DEBLOQUER')) {
+    if (textUpper.startsWith('DEBLOQUER') || textUpper.startsWith('VALIDER')) {
+      // VALIDER est un alias de DEBLOQUER (le quota éventuellement passé en 2e argument est ignoré).
       const parts = text.split(' ');
       if (parts.length >= 2) {
         const targetPhone = parts[1].replace(/[^0-9]/g, '');
