@@ -924,7 +924,7 @@ async function verifierPaiementsPawapayEnAttente() {
         if (maj && maj.length > 0) {
           await envoyerTexte(
             paiement.phone_number,
-            `Nous n'avons pas reçu de confirmation de ton paiement.\n\nSi ton compte a été débité, tes reçus seront ajoutés dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.\nUn doute ? Écris-nous : ${SUPPORT_CONTACT}`,
+            `Nous n'avons pas reçu de confirmation de ton paiement.\n\nSi ton compte a été débité, tes reçus seront ajoutés dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.${SUPPORT_CONTACT ? `\nUn doute ? Écris-nous : ${SUPPORT_CONTACT}` : ''}`,
             WHATSAPP_PHONE_NUMBER_ID
           );
         }
@@ -990,7 +990,7 @@ async function verifierPaiementsPawapayEnAttente() {
     if (maj && maj.length > 0) {
       await envoyerTexte(
         paiement.phone_number,
-        `Nous n'avons pas reçu de confirmation de ton paiement.\n\nSi ton compte a été débité, tes reçus seront ajoutés dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.\nUn doute ? Écris-nous : ${SUPPORT_CONTACT}`,
+        `Nous n'avons pas reçu de confirmation de ton paiement.\n\nSi ton compte a été débité, tes reçus seront ajoutés dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.${SUPPORT_CONTACT ? `\nUn doute ? Écris-nous : ${SUPPORT_CONTACT}` : ''}`,
         WHATSAPP_PHONE_NUMBER_ID
       );
     }
@@ -2033,7 +2033,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
 
     if (!ORANGE_MERCHANT_CODE) {
       await supabase.from('conversations').delete().eq('phone_number', phone);
-      await envoyerTexte(phone, `La recharge est momentanément indisponible. Réessaie plus tard, ou écris-nous : ${SUPPORT_CONTACT}`, phoneId);
+      await envoyerTexte(phone, `La recharge est momentanément indisponible. Réessaie plus tard${SUPPORT_CONTACT ? `, ou écris-nous : ${SUPPORT_CONTACT}` : '.'}`, phoneId);
       return;
     }
 
