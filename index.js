@@ -1516,6 +1516,13 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     const mediaRes = await uploaderMediaWhatsApp(imageBuffer, 'image/png', phoneId);
 
     if (mediaRes && mediaRes.data && mediaRes.data.id) {
+      // Solde affiché dans la légende : quota moins 1, calculé avant la décrémentation (qui reste après l'envoi).
+      const newQuota = Math.max(0, user.receipt_quota - 1);
+      let caption = `Reçu pour *${clientName}* : prêt à être transféré. 🧾\nIl te reste *${formaterSolde(newQuota)}*.`;
+      if (newQuota <= 3) {
+        caption += `\nPense à recharger bientôt : *RECHARGE*.`;
+      }
+
       await axios.post(
         `https://graph.facebook.com/v18.0/${phoneId}/messages`,
         {
@@ -1525,14 +1532,13 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
           type: 'image',
           image: {
             id: mediaRes.data.id,
-            caption: `Voici le reçu pour *${clientName}* ! Prêt à être transféré. 🧾`
+            caption
           }
         },
         { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}` } }
       );
 
       // Décrémenter le quota uniquement après envoi réussi
-      const newQuota = Math.max(0, user.receipt_quota - 1);
       const { data: updateData, error: updateError } = await supabase
         .from('users')
         .update({ receipt_quota: newQuota })
@@ -1570,11 +1576,6 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
         }
       }
 
-      await envoyerTexte(
-        phone,
-        `Solde restant : *${user.receipt_quota} reçu${user.receipt_quota > 1 ? 's' : ''}*`,
-        phoneId
-      );
     } else {
       await envoyerTexte(phone, "Je n'ai pas pu envoyer ton reçu. Ton solde n'a pas été débité, réessaie dans un instant.", phoneId);
     }
