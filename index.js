@@ -117,6 +117,14 @@ function t(user, key) {
   return text.replace('{name}', firstName).replace(/ {2,}/g, ' ');
 }
 
+// Accord du solde de reçus : "aucun reçu" (0), "1 reçu" (1), "n reçus" (n > 1) — à utiliser partout où le solde est affiché.
+function formaterSolde(n) {
+  const qty = Number(n) || 0;
+  if (qty <= 0) return 'aucun reçu';
+  if (qty === 1) return '1 reçu';
+  return `${qty} reçus`;
+}
+
 // Parsing tolérant d'un nombre saisi par l'utilisateur (retire espaces, points, virgules, lettres)
 function parseNombre(str) {
   if (!str) return NaN;
@@ -194,7 +202,7 @@ async function envoyerMenuPrincipal(phone, user, phoneId) {
         type: 'interactive',
         interactive: {
           type: 'button',
-          body: { text: `Salut *${user.first_name}* 👋\nIl te reste *${user.receipt_quota} reçus*.\n\nQue veux-tu faire ?` },
+          body: { text: `Salut *${user.first_name}* 👋\nIl te reste *${formaterSolde(user.receipt_quota)}*.\n\nQue veux-tu faire ?` },
           action: {
             buttons: [
               { type: 'reply', reply: { id: 'btn_menu_catalog', title: 'Mon catalogue' } },
@@ -391,7 +399,7 @@ async function afficherRecuEbauche(phone, user, items, clientName, phoneId) {
   });
 
   recap += `\n*Total : ${total.toLocaleString('fr-FR')} FCFA*\n\n`;
-  recap += `On génère le reçu ? Il te reste ${user.receipt_quota} reçus.`;
+  recap += `On génère le reçu ? Il te reste ${formaterSolde(user.receipt_quota)}.`;
 
   await supabase.from('conversations').upsert({
     phone_number: phone,
