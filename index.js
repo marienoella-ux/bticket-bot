@@ -65,6 +65,7 @@ const translations = {
     lang_changed: "Langue changée en Français 🇫🇷",
     welcome: "Salut {name} ! 👋\n\nChoisis une option ci-dessous, ou vends directement en Express.",
     express_prompt: "⚡ *Mode Express*\n\n`Nom du produit, Quantité, Prix total`\n\n_Exemple :_ Sac de riz, 2, 30000",
+    default_message: "Je n'ai pas compris.\n\nPour faire un reçu, écris : `Article, Quantité, Prix`\nExemple : `Sac de riz, 2, 30000`\n\nTape *MENU* pour ton catalogue, ou *AIDE* pour toutes les commandes.",
     quota_warning: "*{name}, tu n'as plus de reçus.*\nEnvoie *RECHARGE* pour continuer à vendre.",
     congrats_approved: "Bienvenue {name} ! Ton compte B-Ticket est prêt.\nTu as *{quota} reçus offerts* pour démarrer. On est ensemble.",
     recharge_success: "*Recharge confirmée, {name}.*\n+{quota} reçus ajoutés.\nTu as maintenant *{total} reçus*. Bonne vente !",
@@ -86,6 +87,9 @@ const translations = {
     lang_changed: "Language changed to English 🇬🇧",
     welcome: "Welcome {name}! Choose an option below or send a message in Express format (e.g., Product, 2, 5000).",
     express_prompt: "*Express Mode*: Send your items directly using the format:\n`Product name, Quantity, Total price`\n\nExample:\n*Bag of rice, 2, 30000*",
+    // Provisoire : reproduit à l'identique l'ancien welcome+express_prompt+ligne AIDE (restée en français),
+    // en attendant la traduction anglaise définitive (voir point 8 du Lot B).
+    default_message: "Welcome {name}! Choose an option below or send a message in Express format (e.g., Product, 2, 5000).\n\n*Express Mode*: Send your items directly using the format:\n`Product name, Quantity, Total price`\n\nExample:\n*Bag of rice, 2, 30000*\n\n💡 *AIDE* pour toutes les commandes, *MENU* pour naviguer.",
     quota_warning: "*{name}, you're out of receipts.*\nSend *RECHARGE* to keep selling.",
     congrats_approved: "Welcome {name}! Your B-Ticket account is ready.\nYou have *{quota} free receipts* to get started. We're in this together.",
     recharge_success: "*Top-up confirmed, {name}.*\n+{quota} receipts added.\nYou now have *{total} receipts*. Happy selling!",
@@ -2274,8 +2278,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
   }
 
   // MENU PAR DÉFAUT SI AUCUNE COMMANDE N'EST RECONNUE
-  const defaultMessage = `${t(user, 'welcome')}\n\n${t(user, 'express_prompt')}\n\n💡 *AIDE* pour toutes les commandes, *MENU* pour naviguer.`;
-  return await envoyerTexte(phone, defaultMessage, phoneId);
+  return await envoyerTexte(phone, t(user, 'default_message'), phoneId);
 }
 
 // ==========================================
