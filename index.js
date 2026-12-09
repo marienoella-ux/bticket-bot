@@ -233,13 +233,14 @@ async function envoyerHistoriqueVentes(phone, user, phoneId) {
     .limit(5);
 
   if (error || !sales || sales.length === 0) {
-    return await envoyerTexte(phone, "Aucune vente enregistrée pour le moment.", phoneId);
+    return await envoyerTexte(phone, "Tu n'as pas encore de vente enregistrée. Écris : `Article, Quantité, Prix` pour faire ton premier reçu.", phoneId);
   }
 
-  let msg = `*TES 5 DERNIÈRES VENTES*\n\n`;
+  let msg = `*Tes 5 dernières ventes*\n\n`;
   sales.forEach(s => {
-    const date = new Date(s.created_at).toLocaleDateString('fr-FR');
-    msg += `• ${date} — ${s.client_name} : *${s.total_amount.toLocaleString('fr-FR')} FCFA*\n`;
+    const date = new Date(s.created_at);
+    const jjmm = `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}`;
+    msg += `- ${jjmm} · ${s.client_name} : *${s.total_amount.toLocaleString('fr-FR')} FCFA*\n`;
   });
   return await envoyerTexte(phone, msg, phoneId);
 }
@@ -1804,7 +1805,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
 
       if (logoUrl) {
         await supabase.from('users').update({ logo_url: logoUrl }).eq('phone_number', phone);
-        return await envoyerTexte(phone, "✅ Logo enregistré ! Il apparaîtra sur tes prochains reçus.", phoneId);
+        return await envoyerTexte(phone, "✅ *Logo enregistré.* Il apparaîtra sur tes prochains reçus.", phoneId);
       }
       return await envoyerTexte(phone, "Je n'ai pas pu enregistrer ton logo. Réessaie.", phoneId);
     } catch (err) {
@@ -1848,7 +1849,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
 
   if (text && text.toLowerCase().trim() === 'logo') {
     await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_LOGO' });
-    return await envoyerTexte(phone, "📷 Envoie une photo de ton logo (idéalement carrée).", phoneId);
+    return await envoyerTexte(phone, "*Ajouter ton logo*\nEnvoie-moi ton logo en photo (idéalement carré).\nPour qu'il reste bien net sur tes reçus, envoie-le plutôt comme *document* : touche le trombone (ou le +) dans WhatsApp, puis *Document*.", phoneId);
   }
 
   // ------------------------------------------
@@ -2101,7 +2102,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
       await envoyerTexte(phone, "D'accord, tu pourras ajouter ton logo plus tard avec LOGO.", phoneId);
       return await envoyerMenuPrincipal(phone, user, phoneId);
     }
-    return await envoyerTexte(phone, "Envoie ton logo en photo, ou écris *PASSER*.", phoneId);
+    return await envoyerTexte(phone, "Envoie ton logo en photo ou en document, ou écris *PASSER*.", phoneId);
   }
 
     // ------------------------------------------
