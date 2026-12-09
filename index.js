@@ -1682,9 +1682,65 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `- *ATTENTE* : comptes bloqués et recharges à traiter\n` +
         `- *CREDITS* : distribuer les 15 reçus gratuits du mois\n` +
         `- *RECHARGE <numéro> <quota>* : ajouter des reçus\n` +
-        `- *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : suspendre ou réactiver`;
+        `- *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : suspendre ou réactiver\n` +
+        `- *RAPPORT* : rapport hebdomadaire`;
 
       return await envoyerTexte(phone, adminMsg, phoneId);
+    }
+
+    if (textUpper === 'RAPPORT') {
+      const depuis = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+      const { count: nouveauxInscrits } = await supabase
+        .from('users')
+        .select('*', { count: 'exact', head: true })
+        .gte('created_at', depuis);
+
+      const { data: ventesSemaine } = await supabase
+        .from('sales')
+        .select('user_id')
+        .gte('created_at', depuis);
+
+      const ventesParVendeur = {};
+      (ventesSemaine || []).forEach(v => {
+        ventesParVendeur[v.user_id] = (ventesParVendeur[v.user_id] || 0) + 1;
+      });
+      const vendeursActifs = Object.values(ventesParVendeur).filter(n => n >= 5).length;
+      const totalRecus = (ventesSemaine || []).length;
+
+      const { count: vendeursAZero } = await supabase
+        .from('users')
+        .select('*', { count: 'exact', head: true })
+        .eq('is_approved', true)
+        .eq('receipt_quota', 0);
+
+      const { data: rechargesSemaine } = await supabase
+        .from('recharge_payments')
+        .select('pack_credits, amount')
+        .eq('status', 'completed')
+        .gte('credited_at', depuis);
+
+      const parPack = {};
+      let montantTotal = 0;
+      (rechargesSemaine || []).forEach(r => {
+        montantTotal += Number(r.amount || 0);
+        parPack[r.pack_credits] = (parPack[r.pack_credits] || 0) + 1;
+      });
+      const repartition = Object.keys(parPack)
+        .sort((a, b) => Number(a) - Number(b))
+        .map(pack => `- ${pack} reçus : ${parPack[pack]}`)
+        .join('\n');
+
+      const rapportMsg =
+        `RAPPORT HEBDOMADAIRE (7 derniers jours)\n\n` +
+        `1. Nouveaux inscrits : ${nouveauxInscrits || 0}\n` +
+        `2. Vendeurs actifs (5 reçus ou plus) : ${vendeursActifs}\n` +
+        `3. Reçus générés : ${totalRecus}\n` +
+        `4. Vendeurs à 0 reçu (solde actuel) : ${vendeursAZero || 0}\n` +
+        `5. Recharges payées : ${(rechargesSemaine || []).length} pour ${montantTotal.toLocaleString('fr-FR')} FCFA` +
+        (repartition ? `\n${repartition}` : '');
+
+      return await envoyerTexte(phone, rapportMsg, phoneId);
     }
 
     if (textUpper === 'CREDITS') {
