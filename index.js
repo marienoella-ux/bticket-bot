@@ -1724,6 +1724,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
             await envoyerTexte(targetPhone, rechargeText, phoneId);
             return await envoyerTexte(phone, `Recharge effectuée pour ${targetPhone} : +${addQuota}. Nouveau total : ${newQ}.`, phoneId);
           }
+          return await envoyerTexte(phone, `Aucun vendeur trouvé avec le numéro ${targetPhone}.`, phoneId);
         }
       }
     }
