@@ -2005,7 +2005,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
   // --------------------------------------
   // COMMANDE POUR CHANGER DE LANGUE
   // ---------------------------------------
-  if (text && (text.toLowerCase() === '/lang' || text.toLowerCase() === 'langue')) {
+  if (text && ['/lang', 'langue', 'language', 'lang'].includes(text.toLowerCase().trim())) {
     const newLang = user.language === 'en' ? 'fr' : 'en';
     await supabase.from('users').update({ language: newLang }).eq('phone_number', user.phone_number);
     user.language = newLang;
@@ -2070,7 +2070,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
   }
   // ⬆️ FIN NOUVEAU
 
-  if (text && text.toLowerCase().trim() === 'parrainage') {
+  if (text && ['parrainage', 'referral'].includes(text.toLowerCase().trim())) {
     const { count: filleuls } = await supabase.from('users').select('*', { count: 'exact', head: true }).eq('referred_by', user.phone_number).eq('is_approved', true);
     const lien = `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${user.phone_number}`;
 
