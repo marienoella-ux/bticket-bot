@@ -1136,11 +1136,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     }
 
     if (!user.receipt_quota || user.receipt_quota <= 0) {
-      return await envoyerTexte(
-        phone,
-        `⚠️ *Solde épuisé (0 reçu restant).*\n\nRecharge ton compte pour continuer à générer des reçus.`,
-        phoneId
-      );
+      return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
     }
 
     const safeItems = Array.isArray(items) ? items : [];
