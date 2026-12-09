@@ -2345,6 +2345,9 @@ app.post('/webhook', verifierSignatureMeta, (req, res) => {
         }
       } else if (message.type === 'image') {
         imageId = message.image.id;
+      } else if (message.type === 'document' && message.document && message.document.mime_type && message.document.mime_type.startsWith('image/')) {
+        // Une image envoyée en tant que document (qualité d'origine préservée) est traitée comme une image classique.
+        imageId = message.document.id;
       }
 
       traiterMessageEntrant(phone, text, interactiveId, phoneId, imageId).catch(err => {
