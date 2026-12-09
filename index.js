@@ -736,7 +736,6 @@ async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
 }
 
 // Demande au vendeur quel numéro va payer (boutons "Mon numéro WhatsApp" / "Un autre numéro").
-// Appelée après le choix du pack, et depuis "Changer de numéro" lors de la confirmation du dépôt.
 async function demanderNumeroPayeurPawaPay(phone, phoneId, pack) {
   await supabase.from('conversations').upsert({
     phone_number: phone,
@@ -1128,7 +1127,6 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
   }
 }
 
-// 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4, HD, footer fixe en bas
 // 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4/mobile net, hiérarchie pro, footer fixe en bas
 async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
   try {
