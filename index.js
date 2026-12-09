@@ -1562,6 +1562,9 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
           if (majFilleul && majFilleul.length > 0) {
             user.receipt_quota = majFilleul[0].receipt_quota;
+            await envoyerTexte(phone,
+              `*Bonus de bienvenue* : +${REFERRAL_BONUS_FILLEUL} reçus offerts grâce à ton parrain. 🎉\nTu as maintenant *${formaterSolde(user.receipt_quota)}*.`,
+              phoneId);
             const { data: referrer } = await supabase.from('users').select('*').eq('phone_number', user.referred_by).single();
             if (referrer) {
               const newReferrerQuota = (referrer.receipt_quota || 0) + REFERRAL_BONUS_PARRAIN;
