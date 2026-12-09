@@ -240,20 +240,10 @@ async function envoyerHistoriqueVentes(phone, user, phoneId) {
   return await envoyerTexte(phone, msg, phoneId);
 }
 
-//AIDE
+//AIDE : guide_usage (dans la langue du vendeur) suivi du solde — remplace l'ancien texte d'aide séparé.
 async function envoyerAide(phone, user, phoneId) {
-  const msg = `❓ *AIDE B-TICKET*\n\n` +
-    `*Pour vendre*\n` +
-    `👉 \`Produit, Quantité, Prix\` — reçu en quelques secondes\n` +
-    `_Exemple :_ Sac de riz, 2, 30000\n\n` +
-    `Ou tape *MENU* pour choisir dans ton catalogue.\n\n` +
-    `*Pour gérer ton compte*\n` +
-    `LOGO — ajouter ton logo aux reçus\n` +
-    `RECHARGE — recharger ton solde\n` +
-    `PARRAINAGE — invite et gagne des reçus\n` +
-    `LANGUE — changer la langue\n\n` +
-    `Solde actuel : *${user.receipt_quota} reçus*`;
-  return await envoyerTexte(phone, msg, phoneId);
+  await envoyerTexte(phone, t(user, 'guide_usage'), phoneId);
+  return await envoyerTexte(phone, `Il te reste *${formaterSolde(user.receipt_quota)}*.`, phoneId);
 }
 
 // 2. Envoyer les boutons de validation du panier
@@ -2012,9 +2002,13 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     return await envoyerTexte(phone, t(user, 'lang_changed'), phoneId);
   }
 
-  if (text && ['vente', 'menu', 'catalogue', 'catalog', 'aide', 'help'].includes(text.toLowerCase().trim())) {
+  if (text && ['vente', 'menu', 'catalogue', 'catalog'].includes(text.toLowerCase().trim())) {
     await supabase.from('conversations').delete().eq('phone_number', phone);
     return await envoyerMenuPrincipal(phone, user, phoneId);
+}
+  if (text && ['aide', 'help'].includes(text.toLowerCase().trim())) {
+    await supabase.from('conversations').delete().eq('phone_number', phone);
+    return await envoyerAide(phone, user, phoneId);
 }
   // ⬇️ ENCORE NOUVEAU : déclencheur de demande de recharge
   if (text && text.toLowerCase().trim() === 'recharge') {
