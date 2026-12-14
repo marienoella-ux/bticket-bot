@@ -54,7 +54,7 @@ const MESSAGE_COMPTE_SUSPENDU_EN = "Your account is suspended." + (SUPPORT_CONTA
 function messageCompteSuspendu(user) {
   return (user && user.language === 'en') ? MESSAGE_COMPTE_SUSPENDU_EN : MESSAGE_COMPTE_SUSPENDU_FR;
 }
-const MESSAGE_BIENVENUE_PRENOM = "Bienvenue sur *B-Ticket* 🧾\nTes reçus professionnels, directement sur WhatsApp.\n\nPour commencer, quel est ton *prénom* ?";
+const MESSAGE_BIENVENUE_PRENOM = "Bienvenue sur *B-Ticket* 🧾\nTes reçus professionnels, directement sur WhatsApp.\n\nPour commencer, quel est ton *prénom* ?\n\n_English? Reply *LANGUAGE*._";
 
 // --- INITIALISATION SUPABASE ---
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
