@@ -2047,7 +2047,12 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         await supabase.from('users').update({ receipt_quota: newQ }).eq('phone_number', target_phone);
         await supabase.from('conversations').delete().eq('phone_number', phone);
 
-        await envoyerTexte(target_phone, t(u, 'recharge_success').replace('{quota}', credits).replace('{total}', newQ), phoneId);
+        await envoyerNotificationFiable(target_phone, u, {
+          cleTexte: 'recharge_success',
+          remplacements: [['{quota}', credits], ['{total}', newQ]],
+          nomModele: TEMPLATE_RECHARGE_CONFIRMEE,
+          parametresModele: [u.first_name || u.shop_name || '', credits, formaterSolde(newQ, u.language === 'en' ? 'en' : 'fr')]
+        }, phoneId);
         return await envoyerTexte(phone, `Recharge confirmée. Nouveau solde : ${newQ}.`, phoneId);
       }
     }
