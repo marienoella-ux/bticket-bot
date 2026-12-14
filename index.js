@@ -874,7 +874,7 @@ async function traiterSelectionGroupee(phone, user, text, existingItems) {
     const qty = parts[1] ? (parseNombre(parts[1]) || 1) : 1;
     const totalPrice = product.price * qty;
 
-    items.push({ name: product.name, qty, total_price: totalPrice });
+    items.push({ name: product.name, qty, total_price: totalPrice, product_id: product.id });
   }
 
   return { items, invalidLines };
@@ -2560,7 +2560,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
       return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
     }
 
-    const items = [...(conv.data.items || []), { name: prod.name, qty, total_price: finalPrice }];
+    const items = [...(conv.data.items || []), { name: prod.name, qty, total_price: finalPrice, product_id: prod.id }];
     await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
     return await envoyerBoutonsCart(phone, user, items, phoneId);
   }
