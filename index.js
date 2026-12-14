@@ -132,7 +132,9 @@ const translations = {
     ambiguous_qty_price: "*{nombre}*, c'est la quantité ou le prix ?",
     btn_its_quantity: "C'est la quantité",
     btn_its_price: "C'est le prix",
-    confirm_large_item: "*Vérifie ta saisie*\n{qte} x {nom} à {prix} FCFA = *{total} FCFA*.\nC'est bien ça ?",
+    confirm_large_item_header: "Vérifie ta saisie",
+    confirm_large_item_question: "C'est bien ça ?",
+    confirm_large_retry_generic: "D'accord, retape ta saisie.",
     btn_confirm_large_item: "Oui, c'est bon",
     btn_correct_entry: "Corriger",
     catalog_bulk_success_one: "✅ *1 article ajouté* à ton catalogue.",
@@ -272,7 +274,9 @@ const translations = {
     ambiguous_qty_price: "*{nombre}*: is that the quantity or the price?",
     btn_its_quantity: "It's the quantity",
     btn_its_price: "It's the price",
-    confirm_large_item: "*Check your entry*\n{qte} x {nom} at {prix} FCFA = *{total} FCFA*.\nIs that right?",
+    confirm_large_item_header: "Check your entry",
+    confirm_large_item_question: "Is that right?",
+    confirm_large_retry_generic: "Okay, re-enter your entry.",
     btn_confirm_large_item: "Yes, that's right",
     btn_correct_entry: "Correct it",
     catalog_bulk_success_one: "✅ *1 item added* to your catalog.",
@@ -709,9 +713,25 @@ async function envoyerDemandeQuantitePrix(phone, user, prod, phoneId) {
   );
 }
 
-// Demande confirmation avant d'ajouter une ligne dont le total dépasse 10 000 000 FCFA ou la quantité 999
-async function envoyerConfirmationGrandeSaisie(phone, user, nom, qty, finalPrice, phoneId) {
-  const prixUnitaire = Math.round(finalPrice / qty);
+// Contrôle commun à tous les chemins d'ajout d'articles (catalogue, Mode Express, sélection groupée) : une
+// ligne est jugée anormale si son total dépasse 10 000 000 FCFA ou si sa quantité atteint 999.
+function depasseSeuilControle(qty, finalPrice) {
+  return finalPrice > 10000000 || qty >= 999;
+}
+
+// Demande confirmation ("Vérifie ta saisie") pour une ou plusieurs lignes dépassant le seuil de contrôle —
+// réutilisée par tous les chemins d'ajout, qu'il s'agisse d'un seul article ou d'un lot.
+async function envoyerConfirmationGrandeSaisie(phone, user, items, phoneId) {
+  let body = `*${t(user, 'confirm_large_item_header')}*\n`;
+  items.forEach((item, i) => {
+    body += t(user, 'cart_item_line')
+      .replace('{index}', i + 1)
+      .replace('{nom}', item.name)
+      .replace('{qte}', item.qty)
+      .replace('{prix}', item.total_price.toLocaleString('fr-FR'));
+  });
+  body += t(user, 'confirm_large_item_question');
+
   try {
     await axios.post(
       `https://graph.facebook.com/v18.0/${phoneId}/messages`,
@@ -720,13 +740,7 @@ async function envoyerConfirmationGrandeSaisie(phone, user, nom, qty, finalPrice
         type: 'interactive',
         interactive: {
           type: 'button',
-          body: {
-            text: t(user, 'confirm_large_item')
-              .replace('{qte}', qty)
-              .replace('{nom}', nom)
-              .replace('{prix}', prixUnitaire.toLocaleString('fr-FR'))
-              .replace('{total}', finalPrice.toLocaleString('fr-FR'))
-          },
+          body: { text: body },
           action: {
             buttons: [
               { type: 'reply', reply: { id: 'confirm_large_item_yes', title: t(user, 'btn_confirm_large_item') } },
@@ -748,12 +762,13 @@ async function finaliserAjoutArticle(phone, user, conv, prod, qty, finalPrice, p
     return await envoyerTexte(phone, t(user, 'catalog_price_error'), phoneId);
   }
 
-  if (finalPrice > 10000000 || qty >= 999) {
+  if (depasseSeuilControle(qty, finalPrice)) {
+    const item = { name: prod.name, qty, total_price: finalPrice, product_id: prod.id };
     await supabase.from('conversations').update({
       step: 'CONFIRM_LARGE_ITEM',
-      data: { ...conv.data, pending_item: { name: prod.name, qty, total_price: finalPrice, product_id: prod.id } }
+      data: { ...conv.data, pending_origin: 'single', pending_items: [item] }
     }).eq('phone_number', phone);
-    return await envoyerConfirmationGrandeSaisie(phone, user, prod.name, qty, finalPrice, phoneId);
+    return await envoyerConfirmationGrandeSaisie(phone, user, [item], phoneId);
   }
 
   return await resoudreArticle(phone, user, conv, { name: prod.name, qty, total_price: finalPrice, product_id: prod.id }, phoneId);
@@ -2846,9 +2861,52 @@ if (interactiveId === 'ambig_qty' || interactiveId === 'ambig_price') {
 }
 
 if (interactiveId === 'confirm_large_item_yes' || interactiveId === 'confirm_large_item_edit') {
-  if (conv && conv.step === 'CONFIRM_LARGE_ITEM' && conv.data && conv.data.pending_item) {
-    if (interactiveId === 'confirm_large_item_yes') {
-      return await resoudreArticle(phone, user, conv, conv.data.pending_item, phoneId);
+  if (conv && conv.step === 'CONFIRM_LARGE_ITEM' && conv.data && Array.isArray(conv.data.pending_items)) {
+    const origin = conv.data.pending_origin;
+    const confirme = interactiveId === 'confirm_large_item_yes';
+
+    // Mode Express (une ou plusieurs lignes "Nom, Quantité, Prix" saisies d'un coup)
+    if (origin === 'mode_express') {
+      if (!confirme) {
+        await supabase.from('conversations').delete().eq('phone_number', phone);
+        return await envoyerTexte(phone, t(user, 'confirm_large_retry_generic'), phoneId);
+      }
+      if (!user.receipt_quota || user.receipt_quota <= 0) {
+        await supabase.from('conversations').delete().eq('phone_number', phone);
+        return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
+      }
+      await autoSaveProducts(user.phone_number, conv.data.pending_items);
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      return await afficherRecuEbauche(phone, user, conv.data.pending_items, conv.data.pending_client_name, phoneId);
+    }
+
+    // Sélection groupée depuis le catalogue (plusieurs articles tapés par leur nom)
+    if (origin === 'bulk_select') {
+      if (!confirme) {
+        await supabase.from('conversations').update({
+          step: 'CATALOG_BULK_SELECT',
+          data: { items: conv.data.pending_existing_items, cible: conv.data.cible, client_name: conv.data.client_name }
+        }).eq('phone_number', phone);
+        return await envoyerTexte(phone, t(user, 'confirm_large_retry_generic'), phoneId);
+      }
+      const items = conv.data.pending_full_items;
+      if (conv.data.pending_invalid_lines && conv.data.pending_invalid_lines.length > 0) {
+        await envoyerTexte(phone, t(user, 'catalog_select_partial').replace('{lignes}', conv.data.pending_invalid_lines.join(', ')), phoneId);
+      }
+      if (conv.data.cible && conv.data.cible.mode === 'append_to_summary') {
+        return await afficherRecuEbauche(phone, user, items, conv.data.client_name, phoneId);
+      }
+      const panierExistant = (conv.data.pending_existing_items || []).length > 0;
+      if (!panierExistant && (!user.receipt_quota || user.receipt_quota <= 0)) {
+        return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
+      }
+      await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
+      return await envoyerBoutonsCart(phone, user, items, phoneId);
+    }
+
+    // Article unique choisi dans le catalogue (comportement historique)
+    if (confirme) {
+      return await resoudreArticle(phone, user, conv, conv.data.pending_items[0], phoneId);
     }
     const prod = conv.data.current_product;
     await supabase.from('conversations').update({
@@ -3089,6 +3147,26 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
         phoneId);
     }
 
+    // Contrôle commun (total > 10 000 000 FCFA ou quantité >= 999), uniquement sur les articles nouvellement
+    // ajoutés (ne re-questionne jamais ceux déjà présents dans le panier) ; pas d'ambiguïté quantité/prix ici,
+    // le nom et la quantité sont toujours saisis explicitement.
+    const nouveaux = items.slice(existingItems.length);
+    if (nouveaux.some(it => depasseSeuilControle(it.qty, it.total_price))) {
+      await supabase.from('conversations').update({
+        step: 'CONFIRM_LARGE_ITEM',
+        data: {
+          pending_origin: 'bulk_select',
+          pending_items: nouveaux,
+          pending_full_items: items,
+          pending_existing_items: existingItems,
+          pending_invalid_lines: invalidLines,
+          cible: conv.data.cible,
+          client_name: conv.data.client_name
+        }
+      }).eq('phone_number', phone);
+      return await envoyerConfirmationGrandeSaisie(phone, user, nouveaux, phoneId);
+    }
+
     if (conv.data && conv.data.cible && conv.data.cible.mode === 'append_to_summary') {
       if (invalidLines.length > 0) {
         await envoyerTexte(phone, t(user, 'catalog_select_partial').replace('{lignes}', invalidLines.join(', ')), phoneId);
@@ -3191,6 +3269,17 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     }
 
     if (items.length > 0) {
+      // Contrôle commun (total > 10 000 000 FCFA ou quantité >= 999) : pas d'ambiguïté quantité/prix ici,
+      // le format "Nom, Quantité, Prix" du Mode Express est toujours explicite.
+      if (items.some(it => depasseSeuilControle(it.qty, it.total_price))) {
+        await supabase.from('conversations').upsert({
+          phone_number: phone,
+          step: 'CONFIRM_LARGE_ITEM',
+          data: { pending_origin: 'mode_express', pending_items: items, pending_client_name: clientName }
+        });
+        return await envoyerConfirmationGrandeSaisie(phone, user, items, phoneId);
+      }
+
       if (user.receipt_quota <= 0) {
         return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
       }
