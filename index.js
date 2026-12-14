@@ -175,6 +175,7 @@ const translations = {
     logo_save_error: "Je n'ai pas pu enregistrer ton logo. Réessaie.",
     logo_fetch_error: "Je n'ai pas pu récupérer ton image. Réessaie.",
     logo_awaiting_prompt_error: "Envoie ton logo en photo ou en document, ou écris *PASSER*.",
+    logo_skip_confirm: "D'accord, tu pourras ajouter ton logo plus tard avec LOGO.",
     logo_request: "*Ajouter ton logo*\nEnvoie-moi ton logo en photo (idéalement carré).\nPour qu'il reste bien net sur tes reçus, envoie-le plutôt comme *document* : touche le trombone (ou le +) dans WhatsApp, puis *Document*.",
     logo_saved: "✅ *Logo enregistré.* Il apparaîtra sur tes prochains reçus.",
 
@@ -292,6 +293,7 @@ const translations = {
     logo_save_error: "I couldn't save your logo. Try again.",
     logo_fetch_error: "I couldn't retrieve your image. Try again.",
     logo_awaiting_prompt_error: "Send your logo as a photo, or write *SKIP*.",
+    logo_skip_confirm: "Okay, you can add your logo later with LOGO.",
     logo_request: "*Add your logo*\nSend me your logo as a photo (ideally square).\nTo keep it sharp on your receipts, send it as a *document* instead: tap the paperclip (or the +) in WhatsApp, then *Document*.",
     logo_saved: "✅ *Logo saved.* It will appear on your next receipts.",
 
@@ -2382,7 +2384,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
   if (conv && conv.step === 'AWAITING_LOGO' && text) {
     if (['passer', 'skip'].includes(text.trim().toLowerCase())) {
       await supabase.from('conversations').delete().eq('phone_number', phone);
-      await envoyerTexte(phone, "D'accord, tu pourras ajouter ton logo plus tard avec LOGO.", phoneId);
+      await envoyerTexte(phone, t(user, 'logo_skip_confirm'), phoneId);
       return await envoyerMenuPrincipal(phone, user, phoneId);
     }
     return await envoyerTexte(phone, t(user, 'logo_awaiting_prompt_error'), phoneId);
