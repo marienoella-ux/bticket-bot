@@ -183,6 +183,8 @@ const translations = {
     referral_already_registered: "Tu es déjà inscrit sur B-Ticket : ce lien est réservé aux nouveaux commerçants. Envoie *MENU* pour voir tes options.",
     referral_bonus_parrain: "*{boutique}* a rejoint B-Ticket grâce à toi. 🎉\n+{bonus} reçus offerts : tu as maintenant *{total} reçus*.\nOn est ensemble.",
     referral_welcome_bonus: "*Bonus de bienvenue* : +{bonus} reçus offerts grâce à ton parrain. 🎉\nTu as maintenant *{solde}*.",
+    admin_nouveau_vendeur: "*Nouveau vendeur*\n{boutique}\n{numero}{parraine}",
+    monthly_credit_notification: "Ton crédit gratuit du mois est arrivé, {name}. +{quota} reçus offerts : tu as maintenant *{total} reçus*. Bonne vente !",
 
     logo_save_error: "Je n'ai pas pu enregistrer ton logo. Réessaie.",
     logo_fetch_error: "Je n'ai pas pu récupérer ton image. Réessaie.",
@@ -303,6 +305,7 @@ const translations = {
     referral_already_registered: "You're already on B-Ticket: this link is for new merchants only. Send *MENU* to see your options.",
     referral_bonus_parrain: "*{boutique}* joined B-Ticket thanks to you. 🎉\n+{bonus} free receipts: you now have *{total} receipts*.\nWe're in this together.",
     referral_welcome_bonus: "*Welcome bonus*: +{bonus} free receipts thanks to your referrer. 🎉\nYou now have *{solde}*.",
+    monthly_credit_notification: "Your free monthly credit has arrived, {name}. +{quota} free receipts: you now have *{total} receipts*. Happy selling!",
 
     logo_save_error: "I couldn't save your logo. Try again.",
     logo_fetch_error: "I couldn't retrieve your image. Try again.",
@@ -477,6 +480,9 @@ async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, bouto
 // en message libre — comportement actuel), modèle Meta approuvé sinon. Renvoie true/false et journalise
 // l'échec ; ne bloque jamais un crédit déjà appliqué en base par l'appelant, qui doit être fait AVANT cet appel.
 //
+// destinataireUser : l'utilisateur destinataire (objet users, pour que t() substitue {name} correctement),
+// ou un objet minimal { language: 'fr' } quand le destinataire n'a pas de ligne users (l'admin).
+//
 // options :
 //   cleTexte          — clé translations pour le texte du message libre
 //   remplacements     — tableau de paires [placeholder, valeur] appliquées après t()
@@ -484,10 +490,11 @@ async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, bouto
 //   parametresModele  — tableau de valeurs pour {{1}}, {{2}}, {{3}}... du modèle
 //   boutonPayload     — id du bouton (quick reply en modèle, bouton classique en libre), optionnel
 //   boutonLibreTitre  — libellé du bouton côté message libre, optionnel (ignoré si boutonPayload absent)
-async function envoyerNotificationFiable(phoneDestinataire, lang, options, phoneId) {
+async function envoyerNotificationFiable(phoneDestinataire, destinataireUser, options, phoneId) {
+  const lang = (destinataireUser && destinataireUser.language === 'en') ? 'en' : 'fr';
   const { cleTexte, remplacements, nomModele, parametresModele, boutonPayload, boutonLibreTitre } = options;
 
-  let texte = t({ language: lang }, cleTexte);
+  let texte = t(destinataireUser, cleTexte);
   (remplacements || []).forEach(([cle, valeur]) => { texte = texte.replace(cle, valeur); });
 
   const envoyerEnLibre = () => (boutonPayload && boutonLibreTitre)
@@ -691,11 +698,19 @@ async function previsualiserCreditsMensuels() {
   return { currentMonth, count: users ? users.length : 0, phones: users ? users.map(u => u.phone_number) : [] };
 }
 
-async function executerCreditsMensuels(currentMonth, phones) {
+async function executerCreditsMensuels(currentMonth, phones, phoneId) {
   for (const phone of phones) {
-    const { data: u } = await supabase.from('users').select('receipt_quota').eq('phone_number', phone).single();
+    const { data: u } = await supabase.from('users').select('*').eq('phone_number', phone).single();
     const newQuota = (u?.receipt_quota || 0) + 15;
     await supabase.from('users').update({ receipt_quota: newQuota, last_free_credit_month: currentMonth }).eq('phone_number', phone);
+    if (u) {
+      await envoyerNotificationFiable(phone, u, {
+        cleTexte: 'monthly_credit_notification',
+        remplacements: [['{quota}', 15], ['{total}', newQuota]],
+        nomModele: TEMPLATE_CREDIT_MENSUEL,
+        parametresModele: [u.first_name || u.shop_name || '', 15, formaterSolde(newQuota, u.language === 'en' ? 'en' : 'fr')]
+      }, phoneId);
+    }
   }
 }
 
@@ -1179,11 +1194,16 @@ async function traiterDepotFinalise(depositId) {
     if (nouveauSolde === null) return statutReel; // déjà crédité par un autre appel concurrent
 
     const { data: vendeur } = await supabase.from('users').select('*').eq('phone_number', paiement.phone_number).single();
-    await envoyerTexte(
-      paiement.phone_number,
-      t(vendeur, 'recharge_success').replace('{quota}', paiement.pack_credits).replace('{total}', nouveauSolde),
-      WHATSAPP_PHONE_NUMBER_ID
-    );
+    await envoyerNotificationFiable(paiement.phone_number, vendeur, {
+      cleTexte: 'recharge_success',
+      remplacements: [['{quota}', paiement.pack_credits], ['{total}', nouveauSolde]],
+      nomModele: TEMPLATE_RECHARGE_CONFIRMEE,
+      parametresModele: [
+        vendeur ? (vendeur.first_name || vendeur.shop_name || '') : '',
+        paiement.pack_credits,
+        formaterSolde(nouveauSolde, vendeur && vendeur.language === 'en' ? 'en' : 'fr')
+      ]
+    }, WHATSAPP_PHONE_NUMBER_ID);
   } else if (statutReel === 'FAILED') {
     pawapayDernierStatutLogue.delete(depositId);
     const statutOrigine = paiement.status;
@@ -1460,23 +1480,18 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
   await approuverVendeur(phone, QUOTA_DEFAUT_APPROBATION, phoneId);
 
   if (ADMIN_PHONE) {
-    try {
-      await axios.post(
-        `https://graph.facebook.com/v18.0/${phoneId}/messages`,
-        {
-          messaging_product: 'whatsapp', recipient_type: 'individual', to: ADMIN_PHONE,
-          type: 'interactive',
-          interactive: {
-            type: 'button',
-            body: { text: `*Nouveau vendeur*\n${shopName}\n${masquerNumeroPawaPay(phone)}${referredBy ? ' · parrainé' : ''}` },
-            action: { buttons: [{ type: 'reply', reply: { id: `block_${phone}`, title: 'Bloquer' } }] }
-          }
-        },
-        { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
-      );
-    } catch (err) {
-      console.error("Erreur notification nouveau vendeur:", err.response ? err.response.data : err.message);
-    }
+    await envoyerNotificationFiable(ADMIN_PHONE, { language: 'fr' }, {
+      cleTexte: 'admin_nouveau_vendeur',
+      remplacements: [
+        ['{boutique}', shopName],
+        ['{numero}', masquerNumeroPawaPay(phone)],
+        ['{parraine}', referredBy ? ' · parrainé' : '']
+      ],
+      nomModele: TEMPLATE_ADMIN_NOUVEAU_VENDEUR,
+      parametresModele: [shopName, masquerNumeroPawaPay(phone)],
+      boutonPayload: `block_${phone}`,
+      boutonLibreTitre: 'Bloquer'
+    }, phoneId);
   }
 }
 
@@ -1925,12 +1940,16 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
             if (referrer) {
               const newReferrerQuota = (referrer.receipt_quota || 0) + REFERRAL_BONUS_PARRAIN;
               await supabase.from('users').update({ receipt_quota: newReferrerQuota }).eq('phone_number', user.referred_by);
-              await envoyerTexte(user.referred_by,
-                t(referrer, 'referral_bonus_parrain')
-                  .replace('{boutique}', user.shop_name)
-                  .replace('{bonus}', REFERRAL_BONUS_PARRAIN)
-                  .replace('{total}', newReferrerQuota),
-                phoneId);
+              await envoyerNotificationFiable(user.referred_by, referrer, {
+                cleTexte: 'referral_bonus_parrain',
+                remplacements: [
+                  ['{boutique}', user.shop_name],
+                  ['{bonus}', REFERRAL_BONUS_PARRAIN],
+                  ['{total}', newReferrerQuota]
+                ],
+                nomModele: TEMPLATE_BONUS_PARRAINAGE,
+                parametresModele: [user.shop_name, REFERRAL_BONUS_PARRAIN, formaterSolde(newReferrerQuota, referrer.language === 'en' ? 'en' : 'fr')]
+              }, phoneId);
             }
           }
         }
@@ -2006,7 +2025,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
       const { data: adminConv } = await supabase.from('conversations').select('*').eq('phone_number', phone).single();
       if (adminConv && adminConv.step === 'CONFIRM_CREDITS_MENSUELS') {
         const { currentMonth, phones } = adminConv.data;
-        await executerCreditsMensuels(currentMonth, phones);
+        await executerCreditsMensuels(currentMonth, phones, phoneId);
         await supabase.from('conversations').delete().eq('phone_number', phone);
         return await envoyerTexte(phone, `${phones.length} vendeurs crédités pour ${currentMonth}.`, phoneId);
       }
