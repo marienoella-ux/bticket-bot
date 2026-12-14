@@ -628,13 +628,19 @@ async function envoyerBoutonsCart(phone, user, items, phoneId) {
 // 3. Ouvrir le catalogue interactif du vendeur
 async function ouvrirCatalogueVendeur(phone, user, conv, phoneId, page = 0) {
   const CATALOG_PAGE_SIZE = 8;
-  const { count: totalProducts } = await supabase.from('products').select('*', { count: 'exact', head: true }).eq('user_phone', phone);
-  const { data: products } = await supabase
-    .from('products')
-    .select('*')
-    .eq('user_phone', phone)
-    .order('id')
-    .range(page * CATALOG_PAGE_SIZE, page * CATALOG_PAGE_SIZE + CATALOG_PAGE_SIZE - 1);
+  // Tri explicite et stable, fait côté code plutôt qu'en base : alphabétique insensible à la casse
+  // (comparaison sur les noms passés en minuscules, indépendante de la collation de la base), avec
+  // l'id en départage pour un ordre déterministe même entre deux articles de même nom.
+  const { data: tousLesProduits } = await supabase.from('products').select('*').eq('user_phone', phone);
+  const produitsTries = (tousLesProduits || []).slice().sort((a, b) => {
+    const nomA = (a.name || '').toLowerCase();
+    const nomB = (b.name || '').toLowerCase();
+    if (nomA < nomB) return -1;
+    if (nomA > nomB) return 1;
+    return Number(a.id) - Number(b.id);
+  });
+  const totalProducts = produitsTries.length;
+  const products = produitsTries.slice(page * CATALOG_PAGE_SIZE, page * CATALOG_PAGE_SIZE + CATALOG_PAGE_SIZE);
 
   const rows = [{ id: 'catalog_add', title: t(user, 'catalog_add_row_title'), description: t(user, 'catalog_add_row_desc') }];
   (products || []).forEach(p => rows.push({
