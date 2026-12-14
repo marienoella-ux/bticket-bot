@@ -2650,6 +2650,12 @@ app.post('/webhook', verifierSignatureMeta, (req, res) => {
         messagesTraites.clear();
       }
 
+      // Fenêtre de session WhatsApp (24h) : date du dernier message reçu de ce numéro, utilisée par
+      // la fonction de notification fiable pour choisir message libre ou modèle Meta. Sans attendre
+      // le résultat (n'affecte jamais le traitement du message), et sans effet si le vendeur n'existe pas encore.
+      supabase.from('users').update({ last_inbound_at: new Date().toISOString() }).eq('phone_number', phone)
+        .then(({ error }) => { if (error) console.error("Erreur mise à jour last_inbound_at:", error); });
+
       let text = null;
       let interactiveId = null;
       let imageId = null;
