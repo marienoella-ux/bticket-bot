@@ -2035,7 +2035,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
       const { data: adminConv } = await supabase.from('conversations').select('*').eq('phone_number', phone).single();
       if (adminConv && adminConv.step === 'CONFIRM_RECHARGE') {
         const { request_id, target_phone, credits } = adminConv.data;
-        await supabase.from('recharge_requests').update({ status: 'done' }).eq('id', request_id);
+        await supabase.from('recharge_requests').update({ status: 'done', validated_at: new Date().toISOString() }).eq('id', request_id);
         const { data: u } = await supabase.from('users').select('*').eq('phone_number', target_phone).single();
         const newQ = (u.receipt_quota || 0) + credits;
         await supabase.from('users').update({ receipt_quota: newQ }).eq('phone_number', target_phone);
@@ -2093,15 +2093,28 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
 
       const { data: rechargesSemaine } = await supabase
         .from('recharge_payments')
-        .select('pack_credits, amount')
+        .select('pack_credits, amount, phone_number')
         .eq('status', 'completed')
         .gte('credited_at', depuis);
 
+      const { data: rechargesManuellesSemaine } = await supabase
+        .from('recharge_requests')
+        .select('amount, phone_number')
+        .eq('status', 'done')
+        .gte('validated_at', depuis);
+
       const parPack = {};
       let montantTotal = 0;
+      const vendeursPayeurs = new Set();
       (rechargesSemaine || []).forEach(r => {
         montantTotal += Number(r.amount || 0);
         parPack[r.pack_credits] = (parPack[r.pack_credits] || 0) + 1;
+        vendeursPayeurs.add(r.phone_number);
+      });
+      let montantManuel = 0;
+      (rechargesManuellesSemaine || []).forEach(r => {
+        montantManuel += Number(r.amount || 0);
+        vendeursPayeurs.add(r.phone_number);
       });
       const repartition = Object.keys(parPack)
         .sort((a, b) => Number(a) - Number(b))
@@ -2114,8 +2127,10 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `2. Vendeurs actifs (5 reçus ou plus) : ${vendeursActifs}\n` +
         `3. Reçus générés : ${totalRecus}\n` +
         `4. Vendeurs à 0 reçu (solde actuel) : ${vendeursAZero || 0}\n` +
-        `5. Recharges payées : ${(rechargesSemaine || []).length} pour ${montantTotal.toLocaleString('fr-FR')} FCFA` +
-        (repartition ? `\n${repartition}` : '');
+        `5. Recharges pawaPay payées : ${(rechargesSemaine || []).length} pour ${montantTotal.toLocaleString('fr-FR')} FCFA` +
+        (repartition ? `\n${repartition}` : '') + `\n` +
+        `   Recharges manuelles validées : ${(rechargesManuellesSemaine || []).length} pour ${montantManuel.toLocaleString('fr-FR')} FCFA\n` +
+        `   Vendeurs distincts ayant payé : ${vendeursPayeurs.size}`;
 
       return await envoyerTexte(phone, rapportMsg, phoneId);
     }
