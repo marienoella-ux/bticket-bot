@@ -49,6 +49,16 @@ const PAWAPAY_CALLBACK_SECRET = process.env.PAWAPAY_CALLBACK_SECRET;
 const PAWAPAY_ORANGE_ENABLED = process.env.PAWAPAY_ORANGE_ENABLED === 'true'; // Orange Money pawaPay pas encore actif en prod (seul MTN l'est) ; défaut false si absente
 const ORANGE_MERCHANT_CODE = process.env.ORANGE_MERCHANT_CODE || ''; // code marchand pour la recharge manuelle ; si absent, aucune option de paiement manuel n'est affichée
 const SUPPORT_CONTACT = process.env.SUPPORT_CONTACT || ''; // contact affiché à un compte suspendu ; si absent, cette ligne n'est pas affichée
+
+// --- NOTIFICATIONS HORS FENÊTRE DE 24H (modèles Meta) ---
+// Tant que TEMPLATES_ENABLED est à false (défaut), comportement actuel : message libre, échec journalisé
+// sans jamais bloquer le crédit. Les noms de modèles sont des constantes configurables (modifiables sans
+// toucher au code appelant) ; ils doivent être créés et approuvés dans le gestionnaire WhatsApp Business.
+const TEMPLATES_ENABLED = process.env.TEMPLATES_ENABLED === 'true';
+const TEMPLATE_ADMIN_NOUVEAU_VENDEUR = process.env.TEMPLATE_ADMIN_NOUVEAU_VENDEUR || 'bt_admin_nouveau_vendeur';
+const TEMPLATE_BONUS_PARRAINAGE = process.env.TEMPLATE_BONUS_PARRAINAGE || 'bt_bonus_parrainage';
+const TEMPLATE_RECHARGE_CONFIRMEE = process.env.TEMPLATE_RECHARGE_CONFIRMEE || 'bt_recharge_confirmee';
+const TEMPLATE_CREDIT_MENSUEL = process.env.TEMPLATE_CREDIT_MENSUEL || 'bt_credit_mensuel';
 const MESSAGE_COMPTE_SUSPENDU_FR = "Ton compte est suspendu." + (SUPPORT_CONTACT ? `\nSi tu penses que c'est une erreur, écris-nous ici : ${SUPPORT_CONTACT}` : '');
 const MESSAGE_COMPTE_SUSPENDU_EN = "Your account is suspended." + (SUPPORT_CONTACT ? `\nIf you think this is a mistake, write to us here: ${SUPPORT_CONTACT}` : '');
 function messageCompteSuspendu(user) {
