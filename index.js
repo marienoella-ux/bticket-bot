@@ -67,6 +67,8 @@ const messagesTraites = new Set();
 const translations = {
   fr: {
     lang_changed: "Langue changée en Français 🇫🇷",
+    onboarding_first_name_question: "Bienvenue sur *B-Ticket* 🧾\nTes reçus professionnels, directement sur WhatsApp.\n\nPour commencer, quel est ton *prénom* ?\n\n_English? Reply *LANGUAGE*._",
+    onboarding_shop_name_question: "Enchanté *{prenom}* !\n\nQuel est le *nom de ta boutique* ?\nIl apparaîtra sur tous tes reçus.",
     welcome: "Salut {name} ! 👋\n\nChoisis une option ci-dessous, ou vends directement en Express.",
     express_prompt: "⚡ *Mode Express*\n\n`Nom du produit, Quantité, Prix total`\n\n_Exemple :_ Sac de riz, 2, 30000",
     default_message: "Je n'ai pas compris.\n\nPour faire un reçu, écris : `Article, Quantité, Prix`\nExemple : `Sac de riz, 2, 30000`\n\nTape *MENU* pour ton catalogue, ou *AIDE* pour toutes les commandes.",
@@ -182,6 +184,8 @@ const translations = {
   },
   en: {
     lang_changed: "Language changed to English 🇬🇧",
+    onboarding_first_name_question: "Welcome to *B-Ticket* 🧾\nYour professional receipts, right on WhatsApp.\n\nTo get started, what's your *first name*?",
+    onboarding_shop_name_question: "Nice to meet you, *{prenom}*!\n\nWhat's the *name of your shop*?\nIt will appear on all your receipts.",
     welcome: "Welcome {name}! Choose an option below or send a message in Express format (e.g., Product, 2, 5000).",
     express_prompt: "*Express Mode*: Send your items directly using the format:\n`Product name, Quantity, Total price`\n\nExample:\n*Bag of rice, 2, 30000*",
     default_message: "I didn't understand.\n\nTo make a receipt, write: `Item, Quantity, Price`\nExample: `Bag of rice, 2, 30000`\n\nType *MENU* for your catalog, or *HELP* for all commands.",
@@ -1297,7 +1301,7 @@ async function approuverVendeur(targetPhone, baseQuota, phoneId) {
 // Crée le compte vendeur, l'approuve immédiatement (approuverVendeur) et notifie ADMIN_PHONE.
 // Utilisée à la fin normale de l'onboarding (ONBOARDING_SHOP_NAME) et pour finaliser une conversation
 // restée sur une ancienne étape d'onboarding supprimée (ONBOARDING_CATALOG, ONBOARDING_LOGO).
-async function finaliserInscriptionVendeur(phone, firstName, shopName, referredBy, phoneId) {
+async function finaliserInscriptionVendeur(phone, firstName, shopName, referredBy, phoneId, language) {
   await supabase.from('users').insert([{
     phone_number: phone,
     first_name: firstName,
@@ -1305,7 +1309,8 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
     logo_url: null,
     is_approved: false,
     receipt_quota: 0,
-    referred_by: referredBy || null
+    referred_by: referredBy || null,
+    language: language || 'fr'
   }]);
   await supabase.from('conversations').delete().eq('phone_number', phone);
 
@@ -2084,16 +2089,30 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
       return await envoyerTexte(phone, MESSAGE_BIENVENUE_PRENOM, phoneId);
     }
 
+    // Reconnaissance de la langue aux étapes prénom/boutique uniquement — jamais "lang" seul (peut être un
+    // prénom), jamais MENU/AIDE/etc. (pour ne pas empêcher un prénom ou un nom de boutique qui leur ressemble).
+    if (text && ['language', 'langue', '/lang'].includes(text.toLowerCase().trim()) &&
+        (conv.step === 'ONBOARDING_FIRST_NAME' || conv.step === 'ONBOARDING_SHOP_NAME')) {
+      const newLang = (conv.data && conv.data.language) === 'en' ? 'fr' : 'en';
+      const newData = { ...conv.data, language: newLang };
+      await supabase.from('conversations').update({ data: newData }).eq('phone_number', phone);
+      if (conv.step === 'ONBOARDING_FIRST_NAME') {
+        return await envoyerTexte(phone, t({ language: newLang }, 'onboarding_first_name_question'), phoneId);
+      }
+      return await envoyerTexte(phone, t({ language: newLang }, 'onboarding_shop_name_question').replace('{prenom}', newData.first_name || ''), phoneId);
+    }
+
     if (conv.step === 'ONBOARDING_FIRST_NAME') {
+      const lang = (conv.data && conv.data.language) || 'fr';
       await supabase.from('conversations').update({
         step: 'ONBOARDING_SHOP_NAME',
         data: { ...conv.data, first_name: text.trim() }
       }).eq('phone_number', phone);
-      return await envoyerTexte(phone, `Enchanté *${text.trim()}* !\n\nQuel est le *nom de ta boutique* ?\nIl apparaîtra sur tous tes reçus.`, phoneId);
+      return await envoyerTexte(phone, t({ language: lang }, 'onboarding_shop_name_question').replace('{prenom}', text.trim()), phoneId);
     }
 
     if (conv.step === 'ONBOARDING_SHOP_NAME') {
-      await finaliserInscriptionVendeur(phone, conv.data.first_name, text.trim(), conv.data.referred_by, phoneId);
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, text.trim(), conv.data.referred_by, phoneId, conv.data.language);
       return;
     }
 
@@ -2101,7 +2120,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     // ONBOARDING_LOGO) : prénom et boutique étaient déjà connus à ce stade, on finalise directement
     // au lieu de perdre cette saisie en relançant depuis zéro.
     if ((conv.step === 'ONBOARDING_CATALOG' || conv.step === 'ONBOARDING_LOGO') && conv.data && conv.data.first_name && conv.data.shop_name) {
-      await finaliserInscriptionVendeur(phone, conv.data.first_name, conv.data.shop_name, conv.data.referred_by, phoneId);
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, conv.data.shop_name, conv.data.referred_by, phoneId, conv.data.language);
       return;
     }
 
