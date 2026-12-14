@@ -309,9 +309,15 @@ function t(user, key) {
   return text.replace('{name}', firstName).replace(/ {2,}/g, ' ');
 }
 
-// Accord du solde de reçus : "aucun reçu" (0), "1 reçu" (1), "n reçus" (n > 1) — à utiliser partout où le solde est affiché.
-function formaterSolde(n) {
+// Accord du solde de reçus, dans la langue du vendeur : "aucun reçu"/"no receipts" (0),
+// "1 reçu"/"1 receipt" (1), "n reçus"/"n receipts" (n > 1) — à utiliser partout où le solde est affiché.
+function formaterSolde(n, lang) {
   const qty = Number(n) || 0;
+  if (lang === 'en') {
+    if (qty <= 0) return 'no receipts';
+    if (qty === 1) return '1 receipt';
+    return `${qty} receipts`;
+  }
   if (qty <= 0) return 'aucun reçu';
   if (qty === 1) return '1 reçu';
   return `${qty} reçus`;
@@ -394,7 +400,7 @@ async function envoyerMenuPrincipal(phone, user, phoneId) {
         type: 'interactive',
         interactive: {
           type: 'button',
-          body: { text: t(user, 'menu_principal').replace('{solde}', formaterSolde(user.receipt_quota)) },
+          body: { text: t(user, 'menu_principal').replace('{solde}', formaterSolde(user.receipt_quota, user.language)) },
           action: {
             buttons: [
               { type: 'reply', reply: { id: 'btn_menu_catalog', title: t(user, 'btn_my_catalog') } },
@@ -439,7 +445,7 @@ async function envoyerHistoriqueVentes(phone, user, phoneId) {
 //AIDE : guide_usage (dans la langue du vendeur) suivi du solde — remplace l'ancien texte d'aide séparé.
 async function envoyerAide(phone, user, phoneId) {
   await envoyerTexte(phone, t(user, 'guide_usage'), phoneId);
-  return await envoyerTexte(phone, t(user, 'aide_solde').replace('{solde}', formaterSolde(user.receipt_quota)), phoneId);
+  return await envoyerTexte(phone, t(user, 'aide_solde').replace('{solde}', formaterSolde(user.receipt_quota, user.language)), phoneId);
 }
 
 // 2. Envoyer les boutons de validation du panier
@@ -593,7 +599,7 @@ async function afficherRecuEbauche(phone, user, items, clientName, phoneId) {
   });
 
   recap += t(user, 'sale_summary_total_line').replace('{total}', total.toLocaleString('fr-FR'));
-  recap += t(user, 'sale_summary_confirm').replace('{solde}', formaterSolde(user.receipt_quota));
+  recap += t(user, 'sale_summary_confirm').replace('{solde}', formaterSolde(user.receipt_quota, user.language));
 
   await supabase.from('conversations').upsert({
     phone_number: phone,
@@ -1715,7 +1721,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     if (mediaRes && mediaRes.data && mediaRes.data.id) {
       // Solde affiché dans la légende : quota moins 1, calculé avant la décrémentation (qui reste après l'envoi).
       const newQuota = Math.max(0, user.receipt_quota - 1);
-      let caption = t(user, 'receipt_caption').replace('{client}', clientName).replace('{solde}', formaterSolde(newQuota));
+      let caption = t(user, 'receipt_caption').replace('{client}', clientName).replace('{solde}', formaterSolde(newQuota, user.language));
       if (newQuota <= 3) {
         caption += t(user, 'receipt_low_balance');
       }
@@ -1762,7 +1768,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
           if (majFilleul && majFilleul.length > 0) {
             user.receipt_quota = majFilleul[0].receipt_quota;
             await envoyerTexte(phone,
-              t(user, 'referral_welcome_bonus').replace('{bonus}', REFERRAL_BONUS_FILLEUL).replace('{solde}', formaterSolde(user.receipt_quota)),
+              t(user, 'referral_welcome_bonus').replace('{bonus}', REFERRAL_BONUS_FILLEUL).replace('{solde}', formaterSolde(user.receipt_quota, user.language)),
               phoneId);
             const { data: referrer } = await supabase.from('users').select('*').eq('phone_number', user.referred_by).single();
             if (referrer) {
