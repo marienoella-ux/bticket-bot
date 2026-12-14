@@ -2053,7 +2053,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         phoneId);
     }
     if (parrainMatch[1] === phone) {
-      return await envoyerTexte(phone, "Tu ne peux pas utiliser ton propre lien de parrainage 😉", phoneId);
+      return await envoyerTexte(phone, "Tu ne peux pas utiliser ton propre lien de parrainage 😉\n_You can't use your own referral link._", phoneId);
     }
     await supabase.from('conversations').upsert({
       phone_number: phone,
