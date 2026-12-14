@@ -403,12 +403,115 @@ async function envoyerTexte(to, text, phoneId) {
         }
       }
     );
+    return true;
   } catch (err) {
     console.error("Erreur envoyerTexte:", err.response ? err.response.data : err.message);
+    return false;
   }
 }
 
-//MENU PRINCIPAL 
+// Message libre à bouton unique (ex: alerte admin avec un bouton d'action) — même forme que les boutons
+// interactifs existants, réutilisée par envoyerNotificationFiable pour son chemin "message libre".
+async function envoyerBoutonUnique(to, text, boutonId, boutonTitre, phoneId) {
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp', recipient_type: 'individual', to,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text },
+          action: { buttons: [{ type: 'reply', reply: { id: boutonId, title: boutonTitre } }] }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+    return true;
+  } catch (err) {
+    console.error("Erreur envoyerBoutonUnique:", err.response ? err.response.data : err.message);
+    return false;
+  }
+}
+
+// Envoie un modèle Meta approuvé (obligatoire hors de la fenêtre de session de 24h). parametres est un
+// tableau de valeurs pour {{1}}, {{2}}, {{3}}... dans l'ordre ; boutonPayload, si fourni, remplit le
+// quick reply du modèle (sous-entend que le modèle a été créé avec un bouton quick reply en position 0).
+async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, boutonPayload) {
+  try {
+    const components = [
+      { type: 'body', parameters: (parametres || []).map(p => ({ type: 'text', text: String(p) })) }
+    ];
+    if (boutonPayload) {
+      components.push({
+        type: 'button',
+        sub_type: 'quick_reply',
+        index: '0',
+        parameters: [{ type: 'payload', payload: boutonPayload }]
+      });
+    }
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        to,
+        type: 'template',
+        template: {
+          name: nomModele,
+          language: { code: lang === 'en' ? 'en' : 'fr' },
+          components
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+    return true;
+  } catch (err) {
+    console.error("Erreur envoyerModeleMeta:", nomModele, err.response ? err.response.data : err.message);
+    return false;
+  }
+}
+
+// Point d'entrée unique pour toute notification envoyée hors d'une réponse directe à un webhook entrant
+// (alerte admin, bonus de parrainage, confirmation de recharge tardive, crédit mensuel) : message libre
+// si le destinataire a écrit au bot il y a moins de 23h (ou si TEMPLATES_ENABLED est désactivé, toujours
+// en message libre — comportement actuel), modèle Meta approuvé sinon. Renvoie true/false et journalise
+// l'échec ; ne bloque jamais un crédit déjà appliqué en base par l'appelant, qui doit être fait AVANT cet appel.
+//
+// options :
+//   cleTexte          — clé translations pour le texte du message libre
+//   remplacements     — tableau de paires [placeholder, valeur] appliquées après t()
+//   nomModele         — nom du modèle Meta (une des constantes TEMPLATE_*)
+//   parametresModele  — tableau de valeurs pour {{1}}, {{2}}, {{3}}... du modèle
+//   boutonPayload     — id du bouton (quick reply en modèle, bouton classique en libre), optionnel
+//   boutonLibreTitre  — libellé du bouton côté message libre, optionnel (ignoré si boutonPayload absent)
+async function envoyerNotificationFiable(phoneDestinataire, lang, options, phoneId) {
+  const { cleTexte, remplacements, nomModele, parametresModele, boutonPayload, boutonLibreTitre } = options;
+
+  let texte = t({ language: lang }, cleTexte);
+  (remplacements || []).forEach(([cle, valeur]) => { texte = texte.replace(cle, valeur); });
+
+  const envoyerEnLibre = () => (boutonPayload && boutonLibreTitre)
+    ? envoyerBoutonUnique(phoneDestinataire, texte, boutonPayload, boutonLibreTitre, phoneId)
+    : envoyerTexte(phoneDestinataire, texte, phoneId);
+
+  let dansLaFenetre = true;
+  if (TEMPLATES_ENABLED) {
+    const { data: destinataire } = await supabase.from('users').select('last_inbound_at').eq('phone_number', phoneDestinataire).single();
+    dansLaFenetre = !!(destinataire && destinataire.last_inbound_at &&
+      (Date.now() - new Date(destinataire.last_inbound_at).getTime()) < 23 * 60 * 60 * 1000);
+  }
+
+  const succes = dansLaFenetre
+    ? await envoyerEnLibre()
+    : await envoyerModeleMeta(phoneDestinataire, phoneId, nomModele, lang, parametresModele, boutonPayload);
+
+  if (!succes) {
+    console.error(`[notification] échec (${dansLaFenetre ? 'message libre' : 'modèle ' + nomModele}) vers ${masquerNumeroPawaPay(phoneDestinataire)} — ${cleTexte}`);
+  }
+  return succes;
+}
+
+//MENU PRINCIPAL
 async function envoyerMenuPrincipal(phone, user, phoneId) {
   try {
     await axios.post(
