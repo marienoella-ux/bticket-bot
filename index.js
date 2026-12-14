@@ -1351,6 +1351,9 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
     }
 
+    const langRecu = user.language === 'en' ? 'en' : 'fr';
+    const localeRecu = langRecu === 'en' ? 'en-GB' : 'fr-FR';
+
     const safeItems = Array.isArray(items) ? items : [];
     const totalAmount = safeItems.reduce((sum, item) => sum + Number(item.total_price || 0), 0);
 
@@ -1397,8 +1400,8 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     const bordureDouce = '#E5DEC9';
     const bordureForte = '#015E54';
 
-    const formatFCFA = (n) => `${Number(n || 0).toLocaleString('fr-FR').replace(/\u00a0/g, ' ')} FCFA`;
-    const formatNum = (n) => `${Number(n || 0).toLocaleString('fr-FR').replace(/\u00a0/g, ' ')}`;
+    const formatFCFA = (n) => `${Number(n || 0).toLocaleString(localeRecu).replace(/\u00a0/g, ' ')} FCFA`;
+    const formatNum = (n) => `${Number(n || 0).toLocaleString(localeRecu).replace(/\u00a0/g, ' ')}`;
 
     function drawRoundRect(ctx, x, y, w, h, r) {
       const radius = Math.min(r, w / 2, h / 2);
@@ -1515,22 +1518,22 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.fillStyle = texteSecondaire;
     ctx.font = '20px sans-serif';
-    ctx.fillText('Reçu de paiement', textStartX, headerTopY + 76);
+    ctx.fillText(langRecu === 'en' ? 'Payment receipt' : 'Reçu de paiement', textStartX, headerTopY + 76);
 
     // --- EN-TÊTE : DROITE (Type de document, N°, Date) ---
     const receiptNum = `#BT-${saleId}`;
     const now = new Date();
-    const dateStr = now.toLocaleDateString('fr-FR');
-    const timeStr = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    const dateStr = now.toLocaleDateString(localeRecu);
+    const timeStr = now.toLocaleTimeString(localeRecu, { hour: '2-digit', minute: '2-digit' });
 
     ctx.textAlign = 'right';
     ctx.fillStyle = vertProfond;
     ctx.font = 'bold 36px Georgia, serif';
-    ctx.fillText('REÇU', contentRight, headerTopY + 38);
+    ctx.fillText(langRecu === 'en' ? 'RECEIPT' : 'REÇU', contentRight, headerTopY + 38);
 
     ctx.fillStyle = textePrincipal;
     ctx.font = 'bold 20px ui-monospace, monospace';
-    ctx.fillText(`N° ${receiptNum}`, contentRight, headerTopY + 70);
+    ctx.fillText(`${langRecu === 'en' ? 'No.' : 'N°'} ${receiptNum}`, contentRight, headerTopY + 70);
 
     ctx.fillStyle = texteMuet;
     ctx.font = '18px sans-serif';
@@ -1555,7 +1558,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     ctx.textAlign = 'left';
     ctx.fillStyle = texteMuet;
     ctx.font = 'bold 15px sans-serif';
-    ctx.fillText('CLIENT', padX + 24, metaBoxTopY + 30);
+    ctx.fillText(langRecu === 'en' ? 'CUSTOMER' : 'CLIENT', padX + 24, metaBoxTopY + 30);
 
     ctx.fillStyle = textePrincipal;
     ctx.font = 'bold 28px Georgia, serif';
@@ -1577,17 +1580,17 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     ctx.fillStyle = vertProfond;
     ctx.font = 'bold 16px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('✓ PAYÉ', badgeX + badgeW / 2, badgeY + 25);
+    ctx.fillText(langRecu === 'en' ? '✓ PAID' : '✓ PAYÉ', badgeX + badgeW / 2, badgeY + 25);
 
     // --- EN-TÊTE DU TABLEAU ---
     ctx.fillStyle = texteSecondaire;
     ctx.font = 'bold 16px sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText('DÉSIGNATION', padX, tableHeaderY);
+    ctx.fillText(langRecu === 'en' ? 'DESCRIPTION' : 'DÉSIGNATION', padX, tableHeaderY);
     ctx.textAlign = 'center';
-    ctx.fillText('QTÉ', colQtyX, tableHeaderY);
+    ctx.fillText(langRecu === 'en' ? 'QTY' : 'QTÉ', colQtyX, tableHeaderY);
     ctx.textAlign = 'right';
-    ctx.fillText('PRIX UNIT.', colUnitRight, tableHeaderY);
+    ctx.fillText(langRecu === 'en' ? 'UNIT PRICE' : 'PRIX UNIT.', colUnitRight, tableHeaderY);
     ctx.fillText('TOTAL', colTotalRight, tableHeaderY);
 
     ctx.strokeStyle = bordureForte;
@@ -1653,7 +1656,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     ctx.textAlign = 'left';
     ctx.fillStyle = texteSecondaire;
     ctx.font = 'bold 16px sans-serif';
-    ctx.fillText('MONTANT TOTAL RÉGLÉ', summaryBoxX + 24, summaryTopY + 34);
+    ctx.fillText(langRecu === 'en' ? 'TOTAL AMOUNT PAID' : 'MONTANT TOTAL RÉGLÉ', summaryBoxX + 24, summaryTopY + 34);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = vertProfond;
@@ -1664,11 +1667,11 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     ctx.textAlign = 'center';
     ctx.fillStyle = textePrincipal;
     ctx.font = 'italic 22px Georgia, serif';
-    ctx.fillText('Merci pour votre confiance !', width / 2, noteY);
+    ctx.fillText(langRecu === 'en' ? 'Thank you for your trust!' : 'Merci pour votre confiance !', width / 2, noteY);
 
     ctx.fillStyle = texteMuet;
     ctx.font = '16px sans-serif';
-    ctx.fillText('Document généré automatiquement via WhatsApp.', width / 2, noteY + 28);
+    ctx.fillText(langRecu === 'en' ? 'Document generated automatically via WhatsApp.' : 'Document généré automatiquement via WhatsApp.', width / 2, noteY + 28);
 
     // --- PIED DE PAGE FIXE ---
     ctx.strokeStyle = bordureDouce;
@@ -1691,7 +1694,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       brainiacsIconImg = null;
     }
 
-    const prefixText = 'Fait avec B-Ticket · un produit';
+    const prefixText = langRecu === 'en' ? 'Made with B-Ticket · a product of' : 'Fait avec B-Ticket · un produit';
     const brandText = 'Brainiacs';
 
     ctx.font = '17px sans-serif';
