@@ -2355,10 +2355,10 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     return await envoyerBoutonsCart(phone, user, items, phoneId);
   }
     // ------------------------------------------
-  // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER sort de l'étape, sinon on attend une photo
+  // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER/SKIP sort de l'étape, sinon on attend une photo
   // ------------------------------------------
   if (conv && conv.step === 'AWAITING_LOGO' && text) {
-    if (text.trim().toLowerCase() === 'passer') {
+    if (['passer', 'skip'].includes(text.trim().toLowerCase())) {
       await supabase.from('conversations').delete().eq('phone_number', phone);
       await envoyerTexte(phone, "D'accord, tu pourras ajouter ton logo plus tard avec LOGO.", phoneId);
       return await envoyerMenuPrincipal(phone, user, phoneId);
