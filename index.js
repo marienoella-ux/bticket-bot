@@ -118,6 +118,9 @@ const translations = {
     catalog_back_to_start: "Retour au début",
     catalog_product_chosen: "*{nom}*\nPrix catalogue : *{prix} FCFA*\n\nQuelle quantité, et à quel prix ?\nExemple : `2, 4500`\nOu juste la quantité pour garder le prix catalogue.",
     catalog_price_error: "Je n'ai pas compris ce montant.\nÉcris par exemple `2, 4500`, ou juste `2`.",
+    ambiguous_qty_price: "*{nombre}*, c'est la quantité ou le prix ?",
+    btn_its_quantity: "C'est la quantité",
+    btn_its_price: "C'est le prix",
     catalog_bulk_success_one: "✅ *1 article ajouté* à ton catalogue.",
     catalog_bulk_success_many: "✅ *{n} articles ajoutés* à ton catalogue.",
     catalog_bulk_skipped: "{n} ligne(s) ignorée(s) : vérifie leur format.",
@@ -240,6 +243,9 @@ const translations = {
     catalog_back_to_start: "Back to start",
     catalog_product_chosen: "*{nom}*\nCatalog price: *{prix} FCFA*\n\nWhat quantity, and at what price?\nExample: `2, 4500`\nOr just the quantity to keep the catalog price.",
     catalog_price_error: "I didn't understand that amount.\nWrite for example `2, 4500`, or just `2`.",
+    ambiguous_qty_price: "*{nombre}*: is that the quantity or the price?",
+    btn_its_quantity: "It's the quantity",
+    btn_its_price: "It's the price",
     catalog_bulk_success_one: "✅ *1 item added* to your catalog.",
     catalog_bulk_success_many: "✅ *{n} items added* to your catalog.",
     catalog_bulk_skipped: "{n} line(s) skipped: check their format.",
@@ -623,6 +629,84 @@ async function envoyerBoutonsCart(phone, user, items, phoneId) {
   } catch (err) {
     console.error("Erreur envoyerBoutonsCart:", err.response ? err.response.data : err.message);
   }
+}
+
+// Demande "quantité ou prix ?" quand le vendeur a tapé un seul nombre ≥ 1000 après avoir choisi un article du catalogue
+async function envoyerAmbiguiteQuantitePrix(phone, user, nombre, phoneId) {
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: t(user, 'ambiguous_qty_price').replace('{nombre}', nombre.toLocaleString('fr-FR')) },
+          action: {
+            buttons: [
+              { type: 'reply', reply: { id: 'ambig_qty', title: t(user, 'btn_its_quantity') } },
+              { type: 'reply', reply: { id: 'ambig_price', title: t(user, 'btn_its_price') } }
+            ]
+          }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+  } catch (err) {
+    console.error("Erreur envoyerAmbiguiteQuantitePrix:", err.response ? err.response.data : err.message);
+  }
+}
+
+// Message "quelle quantité, et à quel prix ?" pour un article du catalogue (choix initial ou correction)
+async function envoyerDemandeQuantitePrix(phone, user, prod, phoneId) {
+  return await envoyerTexte(
+    phone,
+    t(user, 'catalog_product_chosen')
+      .replace('{nom}', prod.name)
+      .replace('{prix}', prod.price.toLocaleString('fr-FR')),
+    phoneId
+  );
+}
+
+// Finalise l'ajout d'un article au panier (vérifie le quota, met à jour la conversation, renvoie les boutons du panier)
+async function finaliserAjoutArticle(phone, user, conv, prod, qty, finalPrice, phoneId) {
+  if (!finalPrice || finalPrice <= 0) {
+    return await envoyerTexte(phone, t(user, 'catalog_price_error'), phoneId);
+  }
+
+  const panierExistant = conv.data.items && conv.data.items.length > 0;
+  if (!panierExistant && (!user.receipt_quota || user.receipt_quota <= 0)) {
+    return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
+  }
+
+  const items = [...(conv.data.items || []), { name: prod.name, qty, total_price: finalPrice, product_id: prod.id }];
+  await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
+  return await envoyerBoutonsCart(phone, user, items, phoneId);
+}
+
+// Traite la saisie "quantité, prix" (ou quantité seule) pour un article du catalogue, en détectant l'ambiguïté
+// d'un nombre seul ≥ 1000 (quantité ou prix ?) avant de finaliser l'ajout au panier.
+async function traiterSaisieQuantitePrix(phone, user, conv, prod, text, phoneId) {
+  let qty, finalPrice;
+
+  if (text.includes(',')) {
+    const parts = text.split(',');
+    qty = parseNombre(parts[0]) || 1;
+    finalPrice = parseNombre(parts[1]);
+  } else {
+    const nombre = parseNombre(text);
+    if (nombre >= 1000) {
+      await supabase.from('conversations').update({
+        step: 'NEGOTIATE_PRICE_AMBIGUOUS',
+        data: { ...conv.data, ambiguous_number: nombre }
+      }).eq('phone_number', phone);
+      return await envoyerAmbiguiteQuantitePrix(phone, user, nombre, phoneId);
+    }
+    qty = nombre || 1;
+    finalPrice = prod.price * qty;
+  }
+
+  return await finaliserAjoutArticle(phone, user, conv, prod, qty, finalPrice, phoneId);
 }
 
 // 3. Ouvrir le catalogue interactif du vendeur
@@ -2389,13 +2473,17 @@ if (interactiveId.startsWith('prod_')) {
       step: 'NEGOTIATE_PRICE',
       data: { items: existingItems, current_product: prod }
     });
-    return await envoyerTexte(
-      phone,
-      t(user, 'catalog_product_chosen')
-        .replace('{nom}', prod.name)
-        .replace('{prix}', prod.price.toLocaleString('fr-FR')),
-      phoneId
-    );
+    return await envoyerDemandeQuantitePrix(phone, user, prod, phoneId);
+  }
+}
+
+if (interactiveId === 'ambig_qty' || interactiveId === 'ambig_price') {
+  if (conv && conv.step === 'NEGOTIATE_PRICE_AMBIGUOUS' && conv.data && conv.data.current_product && conv.data.ambiguous_number) {
+    const prod = conv.data.current_product;
+    const nombre = conv.data.ambiguous_number;
+    const qty = interactiveId === 'ambig_qty' ? nombre : 1;
+    const finalPrice = interactiveId === 'ambig_qty' ? prod.price * nombre : nombre;
+    return await finaliserAjoutArticle(phone, user, conv, prod, qty, finalPrice, phoneId);
   }
 }
 
@@ -2545,29 +2633,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
    // ⬇️ NOUVEAU : réception de la quantité / prix négocié
   if (conv && conv.step === 'NEGOTIATE_PRICE' && text) {
     const prod = conv.data.current_product;
-    let qty, finalPrice;
-
-    if (text.includes(',')) {
-      const parts = text.split(',');
-      qty = parseNombre(parts[0]) || 1;
-      finalPrice = parseNombre(parts[1]);
-    } else {
-      qty = parseNombre(text) || 1;
-      finalPrice = prod.price * qty;
-    }
-
-    if (!finalPrice || finalPrice <= 0) {
-      return await envoyerTexte(phone, t(user, 'catalog_price_error'), phoneId);
-    }
-
-    const panierExistant = conv.data.items && conv.data.items.length > 0;
-    if (!panierExistant && (!user.receipt_quota || user.receipt_quota <= 0)) {
-      return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
-    }
-
-    const items = [...(conv.data.items || []), { name: prod.name, qty, total_price: finalPrice, product_id: prod.id }];
-    await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
-    return await envoyerBoutonsCart(phone, user, items, phoneId);
+    return await traiterSaisieQuantitePrix(phone, user, conv, prod, text, phoneId);
   }
     // ------------------------------------------
   // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER/SKIP sort de l'étape, sinon on attend une photo
