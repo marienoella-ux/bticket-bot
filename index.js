@@ -162,6 +162,18 @@ const translations = {
     sale_summary_confirm: "On génère le reçu ? Il te reste {solde}.",
     btn_generate_receipt: "Générer le reçu",
     sale_cancelled: "Vente annulée.",
+    btn_edit_sale: "Modifier",
+    edit_sale_list_header: "Modifier la vente",
+    edit_sale_list_body: "Que veux-tu modifier ?",
+    btn_choose: "Choisir",
+    edit_client_row_title: "Nom du client",
+    edit_item_row_title: "Article {n}",
+    edit_item_action_body: "*{qte} x {nom}* — {total} FCFA\nQue veux-tu faire ?",
+    btn_qty_price: "Qté / prix",
+    btn_remove: "Retirer",
+    btn_back: "Retour",
+    edit_client_name_prompt: "Écris le nouveau nom du client.",
+    edit_item_removed_last: "Dernier article retiré : la vente est annulée.",
 
     receipt_caption: "Reçu pour *{client}* : prêt à être transféré. 🧾\nIl te reste *{solde}*.",
     receipt_low_balance: "\nPense à recharger bientôt : *RECHARGE*.",
@@ -290,6 +302,18 @@ const translations = {
     sale_summary_confirm: "Generate the receipt? You have {solde} left.",
     btn_generate_receipt: "Generate receipt",
     sale_cancelled: "Sale cancelled.",
+    btn_edit_sale: "Edit",
+    edit_sale_list_header: "Edit sale",
+    edit_sale_list_body: "What would you like to change?",
+    btn_choose: "Choose",
+    edit_client_row_title: "Customer name",
+    edit_item_row_title: "Item {n}",
+    edit_item_action_body: "*{qte} x {nom}* — {total} FCFA\nWhat do you want to do?",
+    btn_qty_price: "Qty / price",
+    btn_remove: "Remove",
+    btn_back: "Back",
+    edit_client_name_prompt: "Write the customer's new name.",
+    edit_item_removed_last: "Last item removed: the sale has been cancelled.",
 
     receipt_caption: "Receipt for *{client}*: ready to forward. 🧾\nYou have *{solde}* left.",
     receipt_low_balance: "\nRemember to top up soon: *RECHARGE*.",
@@ -732,7 +756,7 @@ async function finaliserAjoutArticle(phone, user, conv, prod, qty, finalPrice, p
     return await envoyerConfirmationGrandeSaisie(phone, user, prod.name, qty, finalPrice, phoneId);
   }
 
-  return await ajouterArticleAuPanier(phone, user, conv, { name: prod.name, qty, total_price: finalPrice, product_id: prod.id }, phoneId);
+  return await resoudreArticle(phone, user, conv, { name: prod.name, qty, total_price: finalPrice, product_id: prod.id }, phoneId);
 }
 
 // Ajoute effectivement un article au panier (vérifie le quota, met à jour la conversation, renvoie les boutons du panier)
@@ -745,6 +769,27 @@ async function ajouterArticleAuPanier(phone, user, conv, item, phoneId) {
   const items = [...(conv.data.items || []), item];
   await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
   return await envoyerBoutonsCart(phone, user, items, phoneId);
+}
+
+// Dirige un article résolu (quantité/prix validés) vers sa destination : panier normal (comportement
+// historique), remplacement d'un article existant depuis "Modifier la vente", ou ajout depuis cette même
+// liste — dans ces deux derniers cas, retour au récapitulatif et jamais de débit de crédit (conv.data.cible,
+// posé par ouvrirEditionVente / envoyerActionsArticleEdition / ouvrirCatalogueVendeur).
+async function resoudreArticle(phone, user, conv, item, phoneId) {
+  const cible = conv.data.cible;
+
+  if (cible && cible.mode === 'replace') {
+    const items = (conv.data.items || []).slice();
+    items[cible.index] = item;
+    return await afficherRecuEbauche(phone, user, items, conv.data.client_name, phoneId);
+  }
+
+  if (cible && cible.mode === 'append_to_summary') {
+    const items = [...(conv.data.items || []), item];
+    return await afficherRecuEbauche(phone, user, items, conv.data.client_name, phoneId);
+  }
+
+  return await ajouterArticleAuPanier(phone, user, conv, item, phoneId);
 }
 
 // Traite la saisie "quantité, prix" (ou quantité seule) pour un article du catalogue, en détectant l'ambiguïté
@@ -836,7 +881,11 @@ async function ouvrirCatalogueVendeur(phone, user, conv, phoneId, page = 0) {
   await supabase.from('conversations').upsert({
     phone_number: phone,
     step: 'CATALOG_BULK_SELECT',
-    data: { items: (conv && conv.data && conv.data.items) ? conv.data.items : [] }
+    data: {
+      items: (conv && conv.data && conv.data.items) ? conv.data.items : [],
+      cible: conv && conv.data && conv.data.cible,
+      client_name: conv && conv.data && conv.data.client_name
+    }
   });
 }
 
@@ -926,6 +975,7 @@ async function afficherRecuEbauche(phone, user, items, clientName, phoneId) {
           action: {
             buttons: [
               { type: 'reply', reply: { id: 'btn_validate_recu', title: t(user, 'btn_generate_receipt') } },
+              { type: 'reply', reply: { id: 'btn_edit_sale', title: t(user, 'btn_edit_sale') } },
               { type: 'reply', reply: { id: 'btn_cancel_sale', title: t(user, 'btn_cancel') } }
             ]
           }
@@ -940,6 +990,120 @@ async function afficherRecuEbauche(phone, user, items, clientName, phoneId) {
     );
   } catch (err) {
     console.error("Erreur afficherRecuEbauche:", err.response ? err.response.data : err.message);
+  }
+}
+
+// Liste "Modifier la vente" : une ligne Client, une ligne par article (identifiée par son numéro, pas par
+// son nom, pour rester correcte même entre deux articles homonymes), une ligne "Ajouter un article".
+// Pagine à 7 articles par page au-delà de 8 (laisse une ligne pour "Plus d'articles" sous la limite de 10
+// lignes WhatsApp : 1 client + 7 articles + 1 ajout + 1 navigation = 10).
+async function ouvrirEditionVente(phone, user, items, clientName, phoneId, page = 0) {
+  const pagine = items.length > 8;
+  const taillePage = pagine ? 7 : items.length;
+  const indexDebut = page * taillePage;
+  const itemsPage = items.slice(indexDebut, indexDebut + taillePage);
+
+  const rows = [{
+    id: 'edit_client',
+    title: t(user, 'edit_client_row_title').slice(0, 24),
+    description: String(clientName || 'Client').slice(0, 72)
+  }];
+
+  itemsPage.forEach((item, i) => {
+    const indexGlobal = indexDebut + i;
+    const qty = Math.max(1, Number(item.qty || 1));
+    const total = Number(item.total_price || 0);
+    rows.push({
+      id: `edit_item_${indexGlobal}`,
+      title: t(user, 'edit_item_row_title').replace('{n}', indexGlobal + 1).slice(0, 24),
+      description: `${qty} x ${String(item.name || '').slice(0, 30)} = ${total.toLocaleString('fr-FR')} FCFA`.slice(0, 72)
+    });
+  });
+
+  rows.push({ id: 'edit_add_item', title: t(user, 'btn_add_article').slice(0, 24) });
+
+  const hasMore = pagine && items.length > (page + 1) * taillePage;
+  if (hasMore) {
+    rows.push({ id: `edit_page_${page + 1}`, title: t(user, 'catalog_more_items') });
+  } else if (pagine && page > 0) {
+    rows.push({ id: 'edit_page_0', title: t(user, 'catalog_back_to_start') });
+  }
+
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'list',
+          header: { type: 'text', text: t(user, 'edit_sale_list_header') },
+          body: { text: t(user, 'edit_sale_list_body') },
+          footer: { text: 'B-Ticket' },
+          action: {
+            button: t(user, 'btn_choose'),
+            sections: [{ title: t(user, 'edit_sale_list_header'), rows }]
+          }
+        }
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${META_ACCESS_TOKEN}`,
+          'Content-Type': 'application/json'
+        }
+      }
+    );
+  } catch (err) {
+    console.error("Erreur ouvrirEditionVente:", err.response ? err.response.data : err.message);
+  }
+
+  await supabase.from('conversations').upsert({
+    phone_number: phone,
+    step: 'EDIT_SALE_MENU',
+    data: { items, client_name: clientName }
+  });
+}
+
+// Boutons d'action pour un article précis depuis la liste "Modifier la vente"
+async function envoyerActionsArticleEdition(phone, user, item, phoneId) {
+  const qty = Math.max(1, Number(item.qty || 1));
+  const total = Number(item.total_price || 0).toLocaleString('fr-FR');
+  const body = t(user, 'edit_item_action_body')
+    .replace('{qte}', qty)
+    .replace('{nom}', item.name)
+    .replace('{total}', total);
+
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: body },
+          action: {
+            buttons: [
+              { type: 'reply', reply: { id: 'edit_item_qtyprice', title: t(user, 'btn_qty_price') } },
+              { type: 'reply', reply: { id: 'edit_item_remove', title: t(user, 'btn_remove') } },
+              { type: 'reply', reply: { id: 'edit_item_back', title: t(user, 'btn_back') } }
+            ]
+          }
+        }
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${META_ACCESS_TOKEN}`,
+          'Content-Type': 'application/json'
+        }
+      }
+    );
+  } catch (err) {
+    console.error("Erreur envoyerActionsArticleEdition:", err.response ? err.response.data : err.message);
   }
 }
 
@@ -2523,6 +2687,93 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
       }
     }
 
+    if (interactiveId === 'btn_edit_sale') {
+      if (conv && conv.step === 'CONFIRM_SALE') {
+        return await ouvrirEditionVente(phone, user, conv.data.items, conv.data.client_name, phoneId);
+      }
+    }
+
+    if (interactiveId === 'edit_client') {
+      if (conv && conv.step === 'EDIT_SALE_MENU') {
+        await supabase.from('conversations').update({
+          step: 'EDIT_SALE_CLIENT_NAME',
+          data: { items: conv.data.items, client_name: conv.data.client_name }
+        }).eq('phone_number', phone);
+        return await envoyerTexte(phone, t(user, 'edit_client_name_prompt'), phoneId);
+      }
+    }
+
+    if (interactiveId.startsWith('edit_item_')) {
+      const suffixe = interactiveId.replace('edit_item_', '');
+      if (conv && conv.step === 'EDIT_SALE_MENU' && conv.data && Array.isArray(conv.data.items) && /^\d+$/.test(suffixe)) {
+        const index = parseInt(suffixe, 10);
+        const item = conv.data.items[index];
+        if (item) {
+          await supabase.from('conversations').update({
+            step: 'EDIT_SALE_ITEM_ACTION',
+            data: { items: conv.data.items, client_name: conv.data.client_name, edit_item_index: index }
+          }).eq('phone_number', phone);
+          return await envoyerActionsArticleEdition(phone, user, item, phoneId);
+        }
+      }
+      // suite des actions sur un article précis (Qté/prix, Retirer, Retour), traitée plus bas
+    }
+
+    if (interactiveId === 'edit_add_item') {
+      if (conv && conv.step === 'EDIT_SALE_MENU') {
+        const convPourCatalogue = {
+          data: { items: conv.data.items, cible: { mode: 'append_to_summary' }, client_name: conv.data.client_name }
+        };
+        return await ouvrirCatalogueVendeur(phone, user, convPourCatalogue, phoneId);
+      }
+    }
+
+    if (interactiveId.startsWith('edit_page_')) {
+      if (conv && conv.step === 'EDIT_SALE_MENU' && conv.data && Array.isArray(conv.data.items)) {
+        const page = parseInt(interactiveId.replace('edit_page_', ''), 10) || 0;
+        return await ouvrirEditionVente(phone, user, conv.data.items, conv.data.client_name, phoneId, page);
+      }
+    }
+
+    if (interactiveId === 'edit_item_qtyprice') {
+      if (conv && conv.step === 'EDIT_SALE_ITEM_ACTION' && conv.data && typeof conv.data.edit_item_index === 'number') {
+        const item = conv.data.items[conv.data.edit_item_index];
+        if (item) {
+          const prixUnitaire = Math.round(Number(item.total_price || 0) / Math.max(1, Number(item.qty || 1)));
+          const prodRef = { id: item.product_id || null, name: item.name, price: prixUnitaire };
+          await supabase.from('conversations').update({
+            step: 'NEGOTIATE_PRICE',
+            data: {
+              items: conv.data.items,
+              current_product: prodRef,
+              cible: { mode: 'replace', index: conv.data.edit_item_index },
+              client_name: conv.data.client_name
+            }
+          }).eq('phone_number', phone);
+          return await envoyerDemandeQuantitePrix(phone, user, prodRef, phoneId);
+        }
+      }
+    }
+
+    if (interactiveId === 'edit_item_remove') {
+      if (conv && conv.step === 'EDIT_SALE_ITEM_ACTION' && conv.data && typeof conv.data.edit_item_index === 'number') {
+        const items = (conv.data.items || []).slice();
+        items.splice(conv.data.edit_item_index, 1);
+        if (items.length === 0) {
+          await supabase.from('conversations').delete().eq('phone_number', phone);
+          await envoyerTexte(phone, t(user, 'edit_item_removed_last'), phoneId);
+          return await envoyerMenuPrincipal(phone, user, phoneId);
+        }
+        return await afficherRecuEbauche(phone, user, items, conv.data.client_name, phoneId);
+      }
+    }
+
+    if (interactiveId === 'edit_item_back') {
+      if (conv && conv.step === 'EDIT_SALE_ITEM_ACTION' && conv.data) {
+        return await ouvrirEditionVente(phone, user, conv.data.items, conv.data.client_name, phoneId);
+      }
+    }
+
     if (interactiveId === 'btn_cancel_sale') {
       await supabase.from('conversations').delete().eq('phone_number', phone);
       return await envoyerTexte(phone, t(user, 'sale_cancelled'), phoneId);
@@ -2573,7 +2824,12 @@ if (interactiveId.startsWith('prod_')) {
     await supabase.from('conversations').upsert({
       phone_number: phone,
       step: 'NEGOTIATE_PRICE',
-      data: { items: existingItems, current_product: prod }
+      data: {
+        items: existingItems,
+        current_product: prod,
+        cible: conv && conv.data && conv.data.cible,
+        client_name: conv && conv.data && conv.data.client_name
+      }
     });
     return await envoyerDemandeQuantitePrix(phone, user, prod, phoneId);
   }
@@ -2592,12 +2848,12 @@ if (interactiveId === 'ambig_qty' || interactiveId === 'ambig_price') {
 if (interactiveId === 'confirm_large_item_yes' || interactiveId === 'confirm_large_item_edit') {
   if (conv && conv.step === 'CONFIRM_LARGE_ITEM' && conv.data && conv.data.pending_item) {
     if (interactiveId === 'confirm_large_item_yes') {
-      return await ajouterArticleAuPanier(phone, user, conv, conv.data.pending_item, phoneId);
+      return await resoudreArticle(phone, user, conv, conv.data.pending_item, phoneId);
     }
     const prod = conv.data.current_product;
     await supabase.from('conversations').update({
       step: 'NEGOTIATE_PRICE',
-      data: { items: conv.data.items || [], current_product: prod }
+      data: { items: conv.data.items || [], current_product: prod, cible: conv.data.cible, client_name: conv.data.client_name }
     }).eq('phone_number', phone);
     return await envoyerDemandeQuantitePrix(phone, user, prod, phoneId);
   }
@@ -2751,6 +3007,11 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     const prod = conv.data.current_product;
     return await traiterSaisieQuantitePrix(phone, user, conv, prod, text, phoneId);
   }
+
+  // Nouveau nom de client saisi depuis "Modifier la vente"
+  if (conv && conv.step === 'EDIT_SALE_CLIENT_NAME' && text) {
+    return await afficherRecuEbauche(phone, user, conv.data.items, text.trim(), phoneId);
+  }
     // ------------------------------------------
   // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER/SKIP sort de l'étape, sinon on attend une photo
   // ------------------------------------------
@@ -2826,6 +3087,13 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
       return await envoyerTexte(phone,
         t(user, 'catalog_select_fail').replace('{exemple}', exemple),
         phoneId);
+    }
+
+    if (conv.data && conv.data.cible && conv.data.cible.mode === 'append_to_summary') {
+      if (invalidLines.length > 0) {
+        await envoyerTexte(phone, t(user, 'catalog_select_partial').replace('{lignes}', invalidLines.join(', ')), phoneId);
+      }
+      return await afficherRecuEbauche(phone, user, items, conv.data.client_name, phoneId);
     }
 
     const panierExistant = existingItems.length > 0;
