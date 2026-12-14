@@ -1,9 +1,20 @@
 const express = require('express');
 const axios = require('axios');
 const crypto = require('crypto');
+const path = require('path');
 const FormData = require('form-data');
-const { createCanvas, loadImage } = require('@napi-rs/canvas');
+const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
 const { createClient } = require('@supabase/supabase-js');
+
+// Police embarquée (Inter, licence OFL, voir fonts/OFL.txt) : garantit les accents et les chiffres sur le
+// reçu même si Render ne dispose d'aucune police système correspondant aux familles demandées (Georgia,
+// sans-serif, ui-monospace), auquel cas elle sert de dernier recours dans chaque pile de polices du reçu.
+try {
+  GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'Inter-Regular.ttf'), 'Inter');
+  GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'Inter-Bold.ttf'), 'Inter');
+} catch (err) {
+  console.error("Police Inter non chargée (le reçu utilisera les polices système disponibles) :", err.message);
+}
 const BRAINIACS_ICON_B64 = "iVBORw0KGgoAAAANSUhEUgAAAGQAAAB2CAYAAAA+/DbEAAAIg0lEQVR4nO2dXYhcVx3Af/9z753Z2eaDTeqKoDVUCzF+PBhLH9Ru+hAVDPaLqWAT+xGMkAdRHwQpMp2Hqg9+BdGHIGhCF8XRRlFsEKm7KK1Ug1h1UbS0iLWwFFuzSXbmzr3n78O9k012d3Ymu7O5Z2bPDy67szM7nHt/93yf+z/g8Xg8Q4P09alazTAzYzgAzE0qjYYFdDMT5ulGrWau6e+eDdFfDnnwnluQ6HZsuhvkOS799SkaczG1mqFet5ucxi1FNyFCrSbMzYlU7Fcw4XHCoASAWrD2OU3jT3D6J88CBvBSBsTqxU61aqjXrYzp1xivfBqbRsRxQhwntNspJniXmOgsD91zM6DUunyP55pZeSFrNUOjkfLw3e8gMJ/iUjPJ3wmzQwLacUwUTUhqHgGUuWp/RZ+nJ6vc2TMGwCTmIGHYaUtdfcGVkHaioHdQrZZoNNIVn/GsizWKGtmBdGvaipAJGOd1lDYjYVuVlUJm8p8qf0NVEF1554taAgPIi3yrcZFMju+XDICVQmZnUwCbRr8kjucxQcCKiy2KGERpIChTU8H1SOxWoHuR9dJLCyj/QwRUlwlRAcUi85ucvi1HdyGVSrDm+wCq4YDTs+XpfsG3b++jThBfbwwY36FzDC/EMbwQx/BCHMMLcQwvxDG8EMfwQhzDC3EML8QxXBqLyubxZ2ZG4yaZnFT27dNrXQTihpDO6pV6XRm9BRPZjdanmOKFLC0lEo7cux+jb0aD4Z4OVhWMbSPB83yv8ef8RutrEq9YIR0Z9999q0TRt4H35DORhSZrMCgkqfLQfb/Stn6Sxxsv0MeSqeKEZDKUB+7cIxI+SRjsphVbbDo6Q/qKUB47KGnrF3r/h25j+uwCPXJKcRVoVnmr2OgzRKXdtOIYEQMSjMwhYlhsxoyV9xq54Qj0nu4uTsiBA1nWFXk3NlWE0ZyXFzFYq2r0ViBrfa1B8U1M1c6SolFG0P5uuOJbWb0ZpjplwzeW+0JEJFuX5ziq2bFB3BeiehFrL2UVvqO5JVsmtR2RsY1+lbtClIRyKSRufVVN8nUqpkQ7THr/43WmlYTYSlui1jeISh8njhM2cF3dFQIgIKoX9PRPXys6KT05cu/iIL6m+FZWbwJAOLY/Iqs03Tr25+nKitQN43YOARBRQHnDtuyna2wbbLqGIYdsKbwQx/BCHMMLcQwvxDG8EMfwQhzDC3EML8QxvBDH8EIcwwtxDPcHFwfPldOPzg1Wbp0cUqsZqtVOVIrsyF47NT+8NXLIlZHvqtUKO6gQTCxw8mQ7/4QzsVq2gpDOctU3ShR9AfQDtHUnyauv8GD1jLYXHmP67HkckTLaRVYWqFM5Wn2rhOHTlKJjIHsQmcDILZTKn5Nw+1McuWs3S7OAhTLaQnIk1pOUojex2IxJraKqJKllsdlirLxfiL4IWKrVwq9H4QnYNDr1xuH73o6RO2i2LCIlJM8JIgahRLNlwX6Uo9VdLkTGG10hc3PZhZV0D2GgXaLjCaoGkZ0k3ARAreaFbCphukCmY7ULnUvSFJOev67p6sLoCsnCoQvxDX8kaf+LMFzlYRm1WaBP+R03PfEi0PejZ5vF6ArJOn6G6enzIH/InsxavvhWlMCAyNPUsS6EKhxlIR2EIYqMtxWE9O7siTuR8baCkKHCC3EML8QxvBDH8EIcwwtxDC/EMYoW0nsgT1fZnWGEKVpI73BMxrTXfH/EKEpINoh3+O5JhLeRWmDZM3qigiqqeUiKubVDUhSEMDub8sDUGMr7SVNQvfo8VA1pCsj7OF7ddnnQswvFCOkM4kkwRSm6EZuuMjEkhiQFOMix6k4XJo9WkM2dKEzuJZC9pCkrHv4UMSSpEoZ7WOCddAY9u1BokWXUvh6wdNtlIRucrbDITqDwyaMVdCbBLJX8XumWixUR+gksUIyQPCKODYO/Y9VkG8QsQ1URsai8ghnPNo7JIrO5Q1b8gCbPk9qFy08MX00mI0lalKJ/ALBvn2Pxsjrl6EV+S9L+J2EUgMZ0FrCpKkibcskg+n1OnWpescjNJbLFdo+fmUc4zVjZoMSgKao2O4ipjBngB3xn+t9Uq8Fak2BFFVlKrSY0GotqeBjVS5RKJSTf/S0IhPGxMs3FZzQdeyzfW9HN4JiNhqVWMxrGn6fZ/DXjY2XCKCAMDVFoGC+Xabae0UX5bD/nUdzETL1u85Uhv9GP3XW7lMs1kPci7AD+Q7P1Iw3aj3Lqxz3D4hWMUq8DLOix/R80rZuPK1RRmUDkvDSTJyzz36Qx26SP8yh2pmxJyjmFj3D48CTjZjv892VO/vxS/imXZXTIoo6ePNe2nDsBnMi2HJQr54yHICopLEnJfp8Hsgq8Wg2GbN/2TMrUVMDsbJpX8Euv+zyP4oUAlys5RXi0JtTrmvc7hg1ldrYTQkqWve4LN4R0EBQca9qun3WdR9FjWZ5leCGO4YU4hhfiGF6IY3ghjrHBZm8eJvzCBSceB1vB/Lyb6VqDjfZDsh7ouXMJLvaoO50yh9bu9mJjQgwVjh0a59VKRCbHNQLKryWoRkUnpF/WKUQC2gmCfonF8iOMWYfroh0W9EbaCdm+Hm6z/hyiCmImCGTCwcJqCQHsYALlXw82VmSpKol1/0wHFHX6erDRSl3yWT7PgFjrzkkR3Gw9DYrszCydBsmB4pLSYTUhmk8OpSB/IQgkFzOCqAJGVX8POLEYb/UiK1umIqr6ZUmSOwnDEkniYrN2/ShCpRKxuPgsZtvPACcWUnQv/5c2ffywRNEJjLxlKLYe6pfUAvqktpOjTJ95mT42fbwerH2FO1IOHRpn1/htSLILOzy93q6YwGJ4ge/+8E/5X4ZhIUVOtkBtVOkWcqMw+k2MuBC6aKCsY2ttj8fj8Xg8Ho/H4/F4PB6Px7PE/wHzhQYD0Aj3TwAAAABJRU5ErkJggg==";
 let brainiacsIconImg = null; // mis en cache après le premier chargement
 const TARIF_REF_FCFA = 35;        // prix moyen pondéré par reçu, sert à convertir un montant en crédits
@@ -49,7 +60,22 @@ const PAWAPAY_CALLBACK_SECRET = process.env.PAWAPAY_CALLBACK_SECRET;
 const PAWAPAY_ORANGE_ENABLED = process.env.PAWAPAY_ORANGE_ENABLED === 'true'; // Orange Money pawaPay pas encore actif en prod (seul MTN l'est) ; défaut false si absente
 const ORANGE_MERCHANT_CODE = process.env.ORANGE_MERCHANT_CODE || ''; // code marchand pour la recharge manuelle ; si absent, aucune option de paiement manuel n'est affichée
 const SUPPORT_CONTACT = process.env.SUPPORT_CONTACT || ''; // contact affiché à un compte suspendu ; si absent, cette ligne n'est pas affichée
-const MESSAGE_COMPTE_SUSPENDU = "Ton compte est suspendu." + (SUPPORT_CONTACT ? `\nSi tu penses que c'est une erreur, écris-nous : ${SUPPORT_CONTACT}` : '');
+
+// --- NOTIFICATIONS HORS FENÊTRE DE 24H (modèles Meta) ---
+// Tant que TEMPLATES_ENABLED est à false (défaut), comportement actuel : message libre, échec journalisé
+// sans jamais bloquer le crédit. Les noms de modèles sont des constantes configurables (modifiables sans
+// toucher au code appelant) ; ils doivent être créés et approuvés dans le gestionnaire WhatsApp Business.
+const TEMPLATES_ENABLED = process.env.TEMPLATES_ENABLED === 'true';
+const TEMPLATE_ADMIN_NOUVEAU_VENDEUR = process.env.TEMPLATE_ADMIN_NOUVEAU_VENDEUR || 'bt_admin_nouveau_vendeur';
+const TEMPLATE_BONUS_PARRAINAGE = process.env.TEMPLATE_BONUS_PARRAINAGE || 'bt_bonus_parrainage';
+const TEMPLATE_RECHARGE_CONFIRMEE = process.env.TEMPLATE_RECHARGE_CONFIRMEE || 'bt_recharge_confirmee';
+const TEMPLATE_CREDIT_MENSUEL = process.env.TEMPLATE_CREDIT_MENSUEL || 'bt_credit_mensuel';
+const MESSAGE_COMPTE_SUSPENDU_FR = "Ton compte est suspendu." + (SUPPORT_CONTACT ? `\nSi tu penses que c'est une erreur, écris-nous ici : ${SUPPORT_CONTACT}` : '');
+const MESSAGE_COMPTE_SUSPENDU_EN = "Your account is suspended." + (SUPPORT_CONTACT ? `\nIf you think this is a mistake, write to us here: ${SUPPORT_CONTACT}` : '');
+function messageCompteSuspendu(user) {
+  return (user && user.language === 'en') ? MESSAGE_COMPTE_SUSPENDU_EN : MESSAGE_COMPTE_SUSPENDU_FR;
+}
+const MESSAGE_BIENVENUE_PRENOM = "Bienvenue sur *B-Ticket* 🧾\nTes reçus professionnels, directement sur WhatsApp.\n\nPour commencer, quel est ton *prénom* ?\n\n_English? Reply *LANGUAGE*._";
 
 // --- INITIALISATION SUPABASE ---
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -62,31 +88,156 @@ const messagesTraites = new Set();
 const translations = {
   fr: {
     lang_changed: "Langue changée en Français 🇫🇷",
+    onboarding_first_name_question: "Bienvenue sur *B-Ticket* 🧾\nTes reçus professionnels, directement sur WhatsApp.\n\nPour commencer, quel est ton *prénom* ?\n\n_English? Reply *LANGUAGE*._",
+    onboarding_shop_name_question: "Enchanté *{prenom}* !\n\nQuel est le *nom de ta boutique* ?\nIl apparaîtra sur tous tes reçus.",
     welcome: "Salut {name} ! 👋\n\nChoisis une option ci-dessous, ou vends directement en Express.",
     express_prompt: "⚡ *Mode Express*\n\n`Nom du produit, Quantité, Prix total`\n\n_Exemple :_ Sac de riz, 2, 30000",
-    quota_warning: "⚠️ {name}, ton solde est à *0 reçu*.\n\nEnvoie *RECHARGE* pour continuer.",
+    default_message: "Je n'ai pas compris.\n\nPour faire un reçu, écris : `Article, Quantité, Prix`\nExemple : `Sac de riz, 2, 30000`\n\nTape *MENU* pour ton catalogue, ou *AIDE* pour toutes les commandes.",
+    quota_warning: "*{name}, tu n'as plus de reçus.*\nEnvoie *RECHARGE* pour continuer à vendre.",
     congrats_approved: "Bienvenue {name} ! Ton compte B-Ticket est prêt.\nTu as *{quota} reçus offerts* pour démarrer. On est ensemble.",
-    recharge_success: "💳 *Recharge confirmée {name} !*\n\n+{quota} reçus\nNouveau solde : *{total} reçus*",
+    recharge_success: "*Recharge confirmée, {name}.*\n+{quota} reçus ajoutés.\nTu as maintenant *{total} reçus*. Bonne vente !",
     guide_usage: "*Ta première vente en 10 secondes*\n" +
-      "Écris : Produit, Quantité, Prix\n" +
-      "Exemple : Sac de riz, 2, 30000\n" +
-      "Ton reçu arrive en quelques secondes.\n\n" +
-      "*Pour aller plus loin, tape*\n" +
-      "MENU : pour vendre depuis ton catalogue\n" +
-      "CATALOGUE : pour ajouter tes articles\n" +
-      "LOGO : pour mettre ton logo sur tes reçus\n" +
-      "RECHARGE : pour recharger ton solde\n" +
-      "PARRAINAGE : pour inviter et gagner des reçus\n" +
-      "AIDE : pour revoir ce message\n\n" +
-      "15 reçus offerts chaque 1er du mois."
+      "Écris : `Produit, Quantité, Prix`\n" +
+      "Exemple : `Sac de riz, 2, 30000`\n" +
+      "_Ton reçu arrive en quelques secondes._\n\n" +
+      "*Pour aller plus loin*\n" +
+      "- *MENU* : vendre depuis ton catalogue\n" +
+      "- *CATALOGUE* : ajouter tes articles\n" +
+      "- *LOGO* : mettre ton logo sur tes reçus\n" +
+      "- *RECHARGE* : recharger ton solde\n" +
+      "- *PARRAINAGE* : inviter et gagner des reçus\n" +
+      "- *LANGUE* : passer en anglais\n" +
+      "- *AIDE* : revoir ce message\n\n" +
+      "_15 reçus offerts chaque 1er du mois._",
+
+    account_suspended: "Ton compte est suspendu.",
+    menu_principal: "Salut *{name}* 👋\nIl te reste *{solde}*.\n\nQue veux-tu faire ?",
+    btn_my_catalog: "Mon catalogue",
+    btn_my_sales: "Mes ventes",
+    btn_help: "Aide",
+    aide_solde: "Il te reste *{solde}*.",
+
+    catalog_add_prompt: "*Ajouter tes articles*\nEnvoie-les un par ligne, au format `Nom, Prix`.\n\nExemple :\n`Robe, 5000`\n`Chaussures, 8000`",
+    catalog_header: "Catalogue B-Ticket",
+    catalog_list_button: "Choisir un produit",
+    catalog_body_filled: "Tape plusieurs articles d'un coup (Nom, Quantité, Prix, un par ligne) ou choisis-en un seul dans la liste.",
+    catalog_body_empty: "Ton catalogue est vide. Ajoute ton premier article pour vendre en un clic.",
+    catalog_add_row_title: "Ajouter un article",
+    catalog_add_row_desc: "Nouveau produit ou service",
+    catalog_flexible_price: "Prix flexible",
+    catalog_more_items: "Plus d'articles",
+    catalog_back_to_start: "Retour au début",
+    catalog_product_chosen: "*{nom}*\nPrix catalogue : *{prix} FCFA*\n\nQuelle quantité, et à quel prix ?\nExemple : `2, 4500`\nOu juste la quantité pour garder le prix catalogue.",
+    catalog_price_error: "Je n'ai pas compris ce montant.\nÉcris par exemple `2, 4500`, ou juste `2`.",
+    ambiguous_qty_price: "*{nombre}*, c'est la quantité ou le prix ?",
+    btn_its_quantity: "C'est la quantité",
+    btn_its_price: "C'est le prix",
+    confirm_large_item_header: "Vérifie ta saisie",
+    confirm_large_item_question: "C'est bien ça ?",
+    confirm_large_retry_generic: "D'accord, retape ta saisie.",
+    btn_confirm_large_item: "Oui, c'est bon",
+    btn_correct_entry: "Corriger",
+    catalog_bulk_success_one: "✅ *1 article ajouté* à ton catalogue.",
+    catalog_bulk_success_many: "✅ *{n} articles ajoutés* à ton catalogue.",
+    catalog_bulk_skipped: "{n} ligne(s) ignorée(s) : vérifie leur format.",
+    catalog_bulk_fail: "Je n'ai reconnu aucun article. Format attendu : Nom, Prix, un par ligne.",
+    catalog_select_fail: "Je n'ai reconnu aucun de ces articles. Écris les noms exactement comme dans ton catalogue.\n\nExemple avec tes articles :\n`{exemple}`",
+    catalog_select_partial: "Non reconnu : {lignes}.",
+    catalog_fallback_example: "Robe",
+
+    cart_title: "Ton panier",
+    cart_item_word_one: "article",
+    cart_item_word_many: "articles",
+    cart_item_line: "{index}. *{nom}* x{qte} : {prix} FCFA\n",
+    cart_total_line: "\n*Total : {total} FCFA*",
+    btn_add_article: "Ajouter un article",
+    btn_confirm_receipt: "Valider le reçu",
+    btn_cancel: "Annuler",
+    cart_guard: "Tu as une vente en cours. Termine-la ou annule-la avec les boutons.",
+    express_format_error: "Je n'ai pas compris ta vente.\nÉcris : `Article, Quantité, Prix`\nExemple : `{exemple}, 2, 10000`\nTape *AIDE* pour voir toutes les commandes.",
+    ask_client_name: "*Dernière étape*\nÀ quel nom est ce reçu ?\nÉcris le nom de ton client, ou appuie sur Passer.",
+    btn_skip: "Passer",
+    sale_summary_title: "Récapitulatif de la vente",
+    sale_summary_customer_line: "Client : *{client}*\n\n",
+    sale_summary_line: "> {qte} x {nom} : {prix} FCFA\n",
+    sale_summary_total_line: "\n*Total : {total} FCFA*\n\n",
+    sale_summary_confirm: "On génère le reçu ? Il te reste {solde}.",
+    btn_generate_receipt: "Générer le reçu",
+    sale_cancelled: "Vente annulée.",
+    btn_edit_sale: "Modifier",
+    edit_sale_list_header: "Modifier la vente",
+    edit_sale_list_body: "Que veux-tu modifier ?",
+    btn_choose: "Choisir",
+    edit_client_row_title: "Nom du client",
+    edit_item_row_title: "Article {n}",
+    edit_item_action_body: "*{qte} x {nom}* — {total} FCFA\nQue veux-tu faire ?",
+    btn_qty_price: "Qté / prix",
+    btn_remove: "Retirer",
+    btn_back: "Retour",
+    edit_client_name_prompt: "Écris le nouveau nom du client.",
+    edit_item_removed_last: "Dernier article retiré : la vente est annulée.",
+
+    receipt_caption: "Reçu pour *{client}* : prêt à être transféré. 🧾\nIl te reste *{solde}*.",
+    receipt_low_balance: "\nPense à recharger bientôt : *RECHARGE*.",
+    receipt_send_fail: "Je n'ai pas pu envoyer ton reçu. Ton solde n'a pas été débité, réessaie dans un instant.",
+
+    manual_topup_unavailable: "La recharge est momentanément indisponible. Réessaie plus tard",
+    manual_topup_unavailable_contact: ", ou écris-nous : {contact}",
+    manual_topup_instructions: "*Recharger ton compte*\n\n1. Paie au code marchand Orange Money : *{code}*\n2. Réponds avec : `Nom du payeur, Montant`\nExemple : `Jean Mballa, 5000`\n\nTa demande sera traitée rapidement.",
+    manual_topup_format_error: "Je n'ai pas compris. Écris : Nom du compte, Montant\nExemple : `Jean Mballa, 5000`",
+    manual_topup_sent: "✅ *Demande transmise.*\nTu recevras une confirmation dès que le paiement est vérifié.",
+
+    pawapay_list_header: "Recharge B-Ticket",
+    pawapay_list_body: "Choisis ton pack. Plus il est grand, moins chaque reçu coûte.",
+    pawapay_list_button: "Voir les packs",
+    pawapay_pack_row_title: "{n} reçus",
+    pawapay_pack_row_desc: "{amount} FCFA · {x} FCFA le reçu",
+    pawapay_ask_payer: "*{n} reçus : {montant} FCFA*\n\nQuel numéro va payer ?",
+    btn_my_whatsapp_number: "Mon numéro WhatsApp",
+    btn_other_number: "Un autre numéro",
+    pawapay_ask_number: "Écris le numéro qui va payer.\nExemple : `6XX XX XX XX`",
+    pawapay_own_number_invalid: "Ton numéro WhatsApp ne peut pas servir au paiement. Écris le numéro qui va payer.\nExemple : `6XX XX XX XX`",
+    pawapay_number_invalid_retry: "Ce numéro n'est pas valide. Écris-le comme ceci : `6XX XX XX XX`",
+    pawapay_too_many_attempts: "Trop d'essais avec un numéro invalide.",
+    pawapay_payment_summary: "*Récapitulatif du paiement*\nMontant : *{montant} FCFA*\nRéseau : *{reseau}*\nNuméro : {numero}\n\nTu vas recevoir une demande de code secret sur ton téléphone.",
+    btn_confirm: "Confirmer",
+    pawapay_choose_network: "*{n} reçus : {montant} FCFA*\n\nTu paies avec quel réseau ?",
+    pawapay_orange_unavailable: "Le paiement automatique par Orange Money arrive bientôt.\n\nEn attendant, tu peux payer avec un numéro MTN Mobile Money (le tien ou celui d'un proche) :\n1. Tape *RECHARGE*\n2. Choisis ton pack\n3. Touche *Un autre numéro* et écris le numéro MTN",
+    pawapay_deposit_started: "*Vérifie ton téléphone.*\nConfirme le paiement avec ton code secret. Je te préviens dès que c'est confirmé.",
+    pawapay_payment_failed: "Le paiement n'a pas abouti. Aucun montant n'a été débité.\nTape *RECHARGE* pour réessayer.",
+    pawapay_expired: "Nous n'avons pas reçu de confirmation de ton paiement.\n\nSi ton compte a été débité, tes reçus seront ajoutés dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.",
+    pawapay_expired_contact: "\nUn doute ? Écris-nous : {contact}",
+    pawapay_reconciliation_vendor: "Ton paiement est en cours de vérification.\nInutile de payer une deuxième fois : on te prévient dès qu'il est confirmé.",
+
+    referral_intro: "*Ton parrainage*\n\nVendeurs parrainés : *{n}*\nPour chaque filleul, tu gagnes *+{bonusParrain} reçus* dès son premier reçu, et lui *+{bonusFilleul} reçus*.\n\nTransfère le message ci-dessous à un commerçant :",
+    referral_shareable: "J'utilise *B-Ticket* pour faire mes reçus directement sur WhatsApp. C'est simple, essaie : tu démarres avec des reçus offerts. 🧾\n\n{lien}",
+    referral_already_registered: "Tu es déjà inscrit sur B-Ticket : ce lien est réservé aux nouveaux commerçants. Envoie *MENU* pour voir tes options.",
+    referral_bonus_parrain: "*{boutique}* a rejoint B-Ticket grâce à toi. 🎉\n+{bonus} reçus offerts : tu as maintenant *{total} reçus*.\nOn est ensemble.",
+    referral_welcome_bonus: "*Bonus de bienvenue* : +{bonus} reçus offerts grâce à ton parrain. 🎉\nTu as maintenant *{solde}*.",
+    admin_nouveau_vendeur: "*Nouveau vendeur*\n{boutique}\n{numero}{parraine}",
+    monthly_credit_notification: "Ton crédit gratuit du mois est arrivé, {name}. +{quota} reçus offerts : tu as maintenant *{total} reçus*. Bonne vente !",
+
+    logo_save_error: "Je n'ai pas pu enregistrer ton logo. Réessaie.",
+    logo_fetch_error: "Je n'ai pas pu récupérer ton image. Réessaie.",
+    logo_awaiting_prompt_error: "Envoie ton logo en photo ou en document, ou écris *PASSER*.",
+    logo_skip_confirm: "D'accord, tu pourras ajouter ton logo plus tard avec LOGO.",
+    logo_request: "*Ajouter ton logo*\nEnvoie-moi ton logo en photo (idéalement carré).\nPour qu'il reste bien net sur tes reçus, envoie-le plutôt comme *document* : touche le trombone (ou le +) dans WhatsApp, puis *Document*.",
+    logo_saved: "✅ *Logo enregistré.* Il apparaîtra sur tes prochains reçus.",
+
+    sales_history_empty: "Tu n'as pas encore de vente enregistrée. Écris : `Article, Quantité, Prix` pour faire ton premier reçu.",
+    sales_history_title: "Tes 5 dernières ventes",
+    sales_history_line: "- {jjmm} · {client} : *{total} FCFA*\n"
   },
   en: {
     lang_changed: "Language changed to English 🇬🇧",
+    onboarding_first_name_question: "Welcome to *B-Ticket* 🧾\nYour professional receipts, right on WhatsApp.\n\nTo get started, what's your *first name*?",
+    onboarding_shop_name_question: "Nice to meet you, *{prenom}*!\n\nWhat's the *name of your shop*?\nIt will appear on all your receipts.",
     welcome: "Welcome {name}! Choose an option below or send a message in Express format (e.g., Product, 2, 5000).",
     express_prompt: "*Express Mode*: Send your items directly using the format:\n`Product name, Quantity, Total price`\n\nExample:\n*Bag of rice, 2, 30000*",
-    quota_warning: "{name}, your receipt quota is exhausted (0 remaining). Please top up your account.",
+    default_message: "I didn't understand.\n\nTo make a receipt, write: `Item, Quantity, Price`\nExample: `Bag of rice, 2, 30000`\n\nType *MENU* for your catalog, or *HELP* for all commands.",
+    quota_warning: "*{name}, you're out of receipts.*\nSend *RECHARGE* to keep selling.",
     congrats_approved: "Welcome {name}! Your B-Ticket account is ready.\nYou have *{quota} free receipts* to get started. We're in this together.",
-    recharge_success: "{name} Your account has been topped up with {quota} receipts! New balance: {total} receipts.",
+    recharge_success: "*Top-up confirmed, {name}.*\n+{quota} receipts added.\nYou now have *{total} receipts*. Happy selling!",
     // In translations.fr, next to congrats_approved
     guide_usage: "*Your first sale in 10 seconds*\n" +
       "Type: Product, Quantity, Price\n" +
@@ -99,7 +250,124 @@ const translations = {
       "RECHARGE: to top up your balance\n" +
       "REFERRAL: to invite and earn receipts\n" +
       "HELP: to see this message again\n\n" +
-      "15 free receipts every 1st of the month."
+      "15 free receipts every 1st of the month.",
+
+    account_suspended: "Your account is suspended.",
+    menu_principal: "Hi *{name}* 👋\nYou have *{solde}* left.\n\nWhat would you like to do?",
+    btn_my_catalog: "My catalog",
+    btn_my_sales: "My sales",
+    btn_help: "Help",
+    aide_solde: "You have *{solde}* left.",
+
+    catalog_add_prompt: "*Add your items*\nSend them one per line, in the format `Name, Price`.\n\nExample:\n`Dress, 5000`\n`Shoes, 8000`",
+    catalog_header: "B-Ticket Catalog",
+    catalog_list_button: "Choose a product",
+    catalog_body_filled: "Type several items at once (Name, Quantity, Price, one per line) or pick a single one from the list.",
+    catalog_body_empty: "Your catalog is empty. Add your first item to sell in one tap.",
+    catalog_add_row_title: "Add an item",
+    catalog_add_row_desc: "New product or service",
+    catalog_flexible_price: "Flexible price",
+    catalog_more_items: "More items",
+    catalog_back_to_start: "Back to start",
+    catalog_product_chosen: "*{nom}*\nCatalog price: *{prix} FCFA*\n\nWhat quantity, and at what price?\nExample: `2, 4500`\nOr just the quantity to keep the catalog price.",
+    catalog_price_error: "I didn't understand that amount.\nWrite for example `2, 4500`, or just `2`.",
+    ambiguous_qty_price: "*{nombre}*: is that the quantity or the price?",
+    btn_its_quantity: "It's the quantity",
+    btn_its_price: "It's the price",
+    confirm_large_item_header: "Check your entry",
+    confirm_large_item_question: "Is that right?",
+    confirm_large_retry_generic: "Okay, re-enter your entry.",
+    btn_confirm_large_item: "Yes, that's right",
+    btn_correct_entry: "Correct it",
+    catalog_bulk_success_one: "✅ *1 item added* to your catalog.",
+    catalog_bulk_success_many: "✅ *{n} items added* to your catalog.",
+    catalog_bulk_skipped: "{n} line(s) skipped: check their format.",
+    catalog_bulk_fail: "I didn't recognize any item. Expected format: Name, Price, one per line.",
+    catalog_select_fail: "I didn't recognize any of these items. Write the names exactly as in your catalog.\n\nExample with your items:\n`{exemple}`",
+    catalog_select_partial: "Not recognized: {lignes}.",
+    catalog_fallback_example: "Dress",
+
+    cart_title: "Your cart",
+    cart_item_word_one: "item",
+    cart_item_word_many: "items",
+    cart_item_line: "{index}. *{nom}* x{qte}: {prix} FCFA\n",
+    cart_total_line: "\n*Total: {total} FCFA*",
+    btn_add_article: "Add an item",
+    btn_confirm_receipt: "Confirm receipt",
+    btn_cancel: "Cancel",
+    cart_guard: "You have a sale in progress. Finish it or cancel it with the buttons.",
+    express_format_error: "I didn't understand your sale.\nWrite: `Item, Quantity, Price`\nExample: `{exemple}, 2, 10000`\nType *HELP* to see all commands.",
+    ask_client_name: "*Last step*\nWho is this receipt for?\nWrite your customer's name, or tap Skip.",
+    btn_skip: "Skip",
+    sale_summary_title: "Sale summary",
+    sale_summary_customer_line: "Customer: *{client}*\n\n",
+    sale_summary_line: "> {qte} x {nom}: {prix} FCFA\n",
+    sale_summary_total_line: "\n*Total: {total} FCFA*\n\n",
+    sale_summary_confirm: "Generate the receipt? You have {solde} left.",
+    btn_generate_receipt: "Generate receipt",
+    sale_cancelled: "Sale cancelled.",
+    btn_edit_sale: "Edit",
+    edit_sale_list_header: "Edit sale",
+    edit_sale_list_body: "What would you like to change?",
+    btn_choose: "Choose",
+    edit_client_row_title: "Customer name",
+    edit_item_row_title: "Item {n}",
+    edit_item_action_body: "*{qte} x {nom}* — {total} FCFA\nWhat do you want to do?",
+    btn_qty_price: "Qty / price",
+    btn_remove: "Remove",
+    btn_back: "Back",
+    edit_client_name_prompt: "Write the customer's new name.",
+    edit_item_removed_last: "Last item removed: the sale has been cancelled.",
+
+    receipt_caption: "Receipt for *{client}*: ready to forward. 🧾\nYou have *{solde}* left.",
+    receipt_low_balance: "\nRemember to top up soon: *RECHARGE*.",
+    receipt_send_fail: "I couldn't send your receipt. Your balance wasn't debited, try again in a moment.",
+
+    manual_topup_unavailable: "Top-ups are temporarily unavailable. Try again later",
+    manual_topup_unavailable_contact: ", or write to us: {contact}",
+    manual_topup_instructions: "*Top up your account*\n\n1. Pay to the Orange Money merchant code: *{code}*\n2. Reply with: `Payer's name, Amount`\nExample: `Jean Mballa, 5000`\n\nYour request will be processed quickly.",
+    manual_topup_format_error: "I didn't understand. Write: Account name, Amount\nExample: `Jean Mballa, 5000`",
+    manual_topup_sent: "✅ *Request sent.*\nYou'll get a confirmation as soon as the payment is verified.",
+
+    pawapay_list_header: "B-Ticket Top-up",
+    pawapay_list_body: "Choose your pack. The bigger it is, the less each receipt costs.",
+    pawapay_list_button: "See packs",
+    pawapay_pack_row_title: "{n} receipts",
+    pawapay_pack_row_desc: "{amount} FCFA · {x} FCFA per receipt",
+    pawapay_ask_payer: "*{n} receipts: {montant} FCFA*\n\nWhich number will pay?",
+    btn_my_whatsapp_number: "My WhatsApp number",
+    btn_other_number: "Another number",
+    pawapay_ask_number: "Write the number that will pay.\nExample: `6XX XX XX XX`",
+    pawapay_own_number_invalid: "Your WhatsApp number can't be used for payment. Write the number that will pay.\nExample: `6XX XX XX XX`",
+    pawapay_number_invalid_retry: "This number isn't valid. Write it like this: `6XX XX XX XX`",
+    pawapay_too_many_attempts: "Too many attempts with an invalid number.",
+    pawapay_payment_summary: "*Payment summary*\nAmount: *{montant} FCFA*\nNetwork: *{reseau}*\nNumber: {numero}\n\nYou'll get a prompt on your phone asking for your secret code.",
+    btn_confirm: "Confirm",
+    pawapay_choose_network: "*{n} receipts: {montant} FCFA*\n\nWhich network are you paying with?",
+    pawapay_orange_unavailable: "Automatic payment with Orange Money is coming soon.\n\nIn the meantime, you can pay with an MTN Mobile Money number (yours or a friend's):\n1. Type *RECHARGE*\n2. Choose your pack\n3. Tap *Another number* and write the MTN number",
+    pawapay_deposit_started: "*Check your phone.*\nConfirm the payment with your secret code. I'll let you know as soon as it's confirmed.",
+    pawapay_payment_failed: "The payment didn't go through. Nothing was debited.\nType *RECHARGE* to try again.",
+    pawapay_expired: "We didn't receive a confirmation of your payment.\n\nIf your account was debited, your receipts will be added as soon as the confirmation arrives. If not, type *RECHARGE* to try again.",
+    pawapay_expired_contact: "\nAny doubt? Write to us: {contact}",
+    pawapay_reconciliation_vendor: "Your payment is being verified.\nNo need to pay a second time: we'll let you know as soon as it's confirmed.",
+
+    referral_intro: "*Your referrals*\n\nVendors you referred: *{n}*\nFor each referral, you earn *+{bonusParrain} receipts* as soon as they issue their first receipt, and they get *+{bonusFilleul} receipts*.\n\nForward the message below to a shop owner:",
+    referral_shareable: "I use *B-Ticket* to make my receipts right on WhatsApp. It's simple, try it: you start with free receipts. 🧾\n\n{lien}",
+    referral_already_registered: "You're already on B-Ticket: this link is for new merchants only. Send *MENU* to see your options.",
+    referral_bonus_parrain: "*{boutique}* joined B-Ticket thanks to you. 🎉\n+{bonus} free receipts: you now have *{total} receipts*.\nWe're in this together.",
+    referral_welcome_bonus: "*Welcome bonus*: +{bonus} free receipts thanks to your referrer. 🎉\nYou now have *{solde}*.",
+    monthly_credit_notification: "Your free monthly credit has arrived, {name}. +{quota} free receipts: you now have *{total} receipts*. Happy selling!",
+
+    logo_save_error: "I couldn't save your logo. Try again.",
+    logo_fetch_error: "I couldn't retrieve your image. Try again.",
+    logo_awaiting_prompt_error: "Send your logo as a photo, or write *SKIP*.",
+    logo_skip_confirm: "Okay, you can add your logo later with LOGO.",
+    logo_request: "*Add your logo*\nSend me your logo as a photo (ideally square).\nTo keep it sharp on your receipts, send it as a *document* instead: tap the paperclip (or the +) in WhatsApp, then *Document*.",
+    logo_saved: "✅ *Logo saved.* It will appear on your next receipts.",
+
+    sales_history_empty: "You don't have any recorded sales yet. Write: `Item, Quantity, Price` to make your first receipt.",
+    sales_history_title: "Your last 5 sales",
+    sales_history_line: "- {jjmm} · {client}: *{total} FCFA*\n"
   }
 };
 
@@ -113,6 +381,20 @@ function t(user, key) {
   
   // Remplacer {name} par le prénom
   return text.replace('{name}', firstName).replace(/ {2,}/g, ' ');
+}
+
+// Accord du solde de reçus, dans la langue du vendeur : "aucun reçu"/"no receipts" (0),
+// "1 reçu"/"1 receipt" (1), "n reçus"/"n receipts" (n > 1) — à utiliser partout où le solde est affiché.
+function formaterSolde(n, lang) {
+  const qty = Number(n) || 0;
+  if (lang === 'en') {
+    if (qty <= 0) return 'no receipts';
+    if (qty === 1) return '1 receipt';
+    return `${qty} receipts`;
+  }
+  if (qty <= 0) return 'aucun reçu';
+  if (qty === 1) return '1 reçu';
+  return `${qty} reçus`;
 }
 
 // Parsing tolérant d'un nombre saisi par l'utilisateur (retire espaces, points, virgules, lettres)
@@ -175,12 +457,119 @@ async function envoyerTexte(to, text, phoneId) {
         }
       }
     );
+    return true;
   } catch (err) {
     console.error("Erreur envoyerTexte:", err.response ? err.response.data : err.message);
+    return false;
   }
 }
 
-//MENU PRINCIPAL 
+// Message libre à bouton unique (ex: alerte admin avec un bouton d'action) — même forme que les boutons
+// interactifs existants, réutilisée par envoyerNotificationFiable pour son chemin "message libre".
+async function envoyerBoutonUnique(to, text, boutonId, boutonTitre, phoneId) {
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp', recipient_type: 'individual', to,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text },
+          action: { buttons: [{ type: 'reply', reply: { id: boutonId, title: boutonTitre } }] }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+    return true;
+  } catch (err) {
+    console.error("Erreur envoyerBoutonUnique:", err.response ? err.response.data : err.message);
+    return false;
+  }
+}
+
+// Envoie un modèle Meta approuvé (obligatoire hors de la fenêtre de session de 24h). parametres est un
+// tableau de valeurs pour {{1}}, {{2}}, {{3}}... dans l'ordre ; boutonPayload, si fourni, remplit le
+// quick reply du modèle (sous-entend que le modèle a été créé avec un bouton quick reply en position 0).
+async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, boutonPayload) {
+  try {
+    const components = [
+      { type: 'body', parameters: (parametres || []).map(p => ({ type: 'text', text: String(p) })) }
+    ];
+    if (boutonPayload) {
+      components.push({
+        type: 'button',
+        sub_type: 'quick_reply',
+        index: '0',
+        parameters: [{ type: 'payload', payload: boutonPayload }]
+      });
+    }
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        to,
+        type: 'template',
+        template: {
+          name: nomModele,
+          language: { code: lang === 'en' ? 'en' : 'fr' },
+          components
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+    return true;
+  } catch (err) {
+    console.error("Erreur envoyerModeleMeta:", nomModele, err.response ? err.response.data : err.message);
+    return false;
+  }
+}
+
+// Point d'entrée unique pour toute notification envoyée hors d'une réponse directe à un webhook entrant
+// (alerte admin, bonus de parrainage, confirmation de recharge tardive, crédit mensuel) : message libre
+// si le destinataire a écrit au bot il y a moins de 23h (ou si TEMPLATES_ENABLED est désactivé, toujours
+// en message libre — comportement actuel), modèle Meta approuvé sinon. Renvoie true/false et journalise
+// l'échec ; ne bloque jamais un crédit déjà appliqué en base par l'appelant, qui doit être fait AVANT cet appel.
+//
+// destinataireUser : l'utilisateur destinataire (objet users, pour que t() substitue {name} correctement),
+// ou un objet minimal { language: 'fr' } quand le destinataire n'a pas de ligne users (l'admin).
+//
+// options :
+//   cleTexte          — clé translations pour le texte du message libre
+//   remplacements     — tableau de paires [placeholder, valeur] appliquées après t()
+//   nomModele         — nom du modèle Meta (une des constantes TEMPLATE_*)
+//   parametresModele  — tableau de valeurs pour {{1}}, {{2}}, {{3}}... du modèle
+//   boutonPayload     — id du bouton (quick reply en modèle, bouton classique en libre), optionnel
+//   boutonLibreTitre  — libellé du bouton côté message libre, optionnel (ignoré si boutonPayload absent)
+async function envoyerNotificationFiable(phoneDestinataire, destinataireUser, options, phoneId) {
+  const lang = (destinataireUser && destinataireUser.language === 'en') ? 'en' : 'fr';
+  const { cleTexte, remplacements, nomModele, parametresModele, boutonPayload, boutonLibreTitre } = options;
+
+  let texte = t(destinataireUser, cleTexte);
+  (remplacements || []).forEach(([cle, valeur]) => { texte = texte.replace(cle, valeur); });
+
+  const envoyerEnLibre = () => (boutonPayload && boutonLibreTitre)
+    ? envoyerBoutonUnique(phoneDestinataire, texte, boutonPayload, boutonLibreTitre, phoneId)
+    : envoyerTexte(phoneDestinataire, texte, phoneId);
+
+  let dansLaFenetre = true;
+  if (TEMPLATES_ENABLED) {
+    const { data: destinataire } = await supabase.from('users').select('last_inbound_at').eq('phone_number', phoneDestinataire).single();
+    dansLaFenetre = !!(destinataire && destinataire.last_inbound_at &&
+      (Date.now() - new Date(destinataire.last_inbound_at).getTime()) < 23 * 60 * 60 * 1000);
+  }
+
+  const succes = dansLaFenetre
+    ? await envoyerEnLibre()
+    : await envoyerModeleMeta(phoneDestinataire, phoneId, nomModele, lang, parametresModele, boutonPayload);
+
+  if (!succes) {
+    console.error(`[notification] échec (${dansLaFenetre ? 'message libre' : 'modèle ' + nomModele}) vers ${masquerNumeroPawaPay(phoneDestinataire)} — ${cleTexte}`);
+  }
+  return succes;
+}
+
+//MENU PRINCIPAL
 async function envoyerMenuPrincipal(phone, user, phoneId) {
   try {
     await axios.post(
@@ -192,12 +581,12 @@ async function envoyerMenuPrincipal(phone, user, phoneId) {
         type: 'interactive',
         interactive: {
           type: 'button',
-          body: { text: `Salut *${user.first_name}* ! 👋\n\n💳 Solde : *${user.receipt_quota} reçus*\n\nQue veux-tu faire ?` },
+          body: { text: t(user, 'menu_principal').replace('{solde}', formaterSolde(user.receipt_quota, user.language)) },
           action: {
             buttons: [
-              { type: 'reply', reply: { id: 'btn_menu_catalog', title: 'Mon catalogue' } },
-              { type: 'reply', reply: { id: 'btn_menu_sales', title: 'Mes ventes' } },
-              { type: 'reply', reply: { id: 'btn_menu_help', title: '❓ Aide' } }
+              { type: 'reply', reply: { id: 'btn_menu_catalog', title: t(user, 'btn_my_catalog') } },
+              { type: 'reply', reply: { id: 'btn_menu_sales', title: t(user, 'btn_my_sales') } },
+              { type: 'reply', reply: { id: 'btn_menu_help', title: t(user, 'btn_help') } }
             ]
           }
         }
@@ -219,42 +608,41 @@ async function envoyerHistoriqueVentes(phone, user, phoneId) {
     .limit(5);
 
   if (error || !sales || sales.length === 0) {
-    return await envoyerTexte(phone, "Aucune vente enregistrée pour le moment.", phoneId);
+    return await envoyerTexte(phone, t(user, 'sales_history_empty'), phoneId);
   }
 
-  let msg = `*TES 5 DERNIÈRES VENTES*\n\n`;
+  let msg = `*${t(user, 'sales_history_title')}*\n\n`;
   sales.forEach(s => {
-    const date = new Date(s.created_at).toLocaleDateString('fr-FR');
-    msg += `• ${date} — ${s.client_name} : *${s.total_amount.toLocaleString('fr-FR')} FCFA*\n`;
+    const date = new Date(s.created_at);
+    const jjmm = `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}`;
+    msg += t(user, 'sales_history_line')
+      .replace('{jjmm}', jjmm)
+      .replace('{client}', s.client_name)
+      .replace('{total}', s.total_amount.toLocaleString('fr-FR'));
   });
   return await envoyerTexte(phone, msg, phoneId);
 }
 
-//AIDE
+//AIDE : guide_usage (dans la langue du vendeur) suivi du solde — remplace l'ancien texte d'aide séparé.
 async function envoyerAide(phone, user, phoneId) {
-  const msg = `❓ *AIDE B-TICKET*\n\n` +
-    `*Pour vendre*\n` +
-    `👉 \`Produit, Quantité, Prix\` — reçu en quelques secondes\n` +
-    `_Exemple :_ Sac de riz, 2, 30000\n\n` +
-    `Ou tape *MENU* pour choisir dans ton catalogue.\n\n` +
-    `*Pour gérer ton compte*\n` +
-    `LOGO — ajouter ton logo aux reçus\n` +
-    `RECHARGE — recharger ton solde\n` +
-    `PARRAINAGE — invite et gagne des reçus\n` +
-    `LANGUE — changer la langue\n\n` +
-    `Solde actuel : *${user.receipt_quota} reçus*`;
-  return await envoyerTexte(phone, msg, phoneId);
+  await envoyerTexte(phone, t(user, 'guide_usage'), phoneId);
+  return await envoyerTexte(phone, t(user, 'aide_solde').replace('{solde}', formaterSolde(user.receipt_quota, user.language)), phoneId);
 }
 
 // 2. Envoyer les boutons de validation du panier
-async function envoyerBoutonsCart(phone, items, phoneId) {
-  let recap = `*TON PANIER ACTUEL (${items.length} article(s)) :*\n\n`;
+async function envoyerBoutonsCart(phone, user, items, phoneId) {
+  const itemWord = t(user, items.length === 1 ? 'cart_item_word_one' : 'cart_item_word_many');
+  let recap = `*${t(user, 'cart_title')}* (${items.length} ${itemWord})\n\n`;
   let total = 0;
   items.forEach((item, index) => {
-    recap += `${index + 1}. *${item.name}* (x${item.qty}) - ${item.total_price.toLocaleString('fr-FR')} FCFA\n`;
+    recap += t(user, 'cart_item_line')
+      .replace('{index}', index + 1)
+      .replace('{nom}', item.name)
+      .replace('{qte}', item.qty)
+      .replace('{prix}', item.total_price.toLocaleString('fr-FR'));
     total += item.total_price;
   });
-  recap += `\n*Total temporaire :* ${total.toLocaleString('fr-FR')} FCFA`;
+  recap += t(user, 'cart_total_line').replace('{total}', total.toLocaleString('fr-FR'));
 
   try {
     await axios.post(
@@ -269,9 +657,9 @@ async function envoyerBoutonsCart(phone, items, phoneId) {
           body: { text: recap },
           action: {
             buttons: [
-              { type: 'reply', reply: { id: 'btn_add_more', title: '➕ Ajouter article' } },
-              { type: 'reply', reply: { id: 'btn_finish_cart', title: '✅ Valider reçu' } },
-              { type: 'reply', reply: { id: 'btn_cancel_sale', title: '❌ Annuler' } }
+              { type: 'reply', reply: { id: 'btn_add_more', title: t(user, 'btn_add_article') } },
+              { type: 'reply', reply: { id: 'btn_finish_cart', title: t(user, 'btn_confirm_receipt') } },
+              { type: 'reply', reply: { id: 'btn_cancel_sale', title: t(user, 'btn_cancel') } }
             ]
           }
         }
@@ -288,16 +676,192 @@ async function envoyerBoutonsCart(phone, items, phoneId) {
   }
 }
 
-// 3. Ouvrir le catalogue interactif du vendeur
-async function ouvrirCatalogueVendeur(phone, user, conv, phoneId) {
-  const { data: products } = await supabase.from('products').select('*').eq('user_phone', phone).limit(9);
+// Demande "quantité ou prix ?" quand le vendeur a tapé un seul nombre ≥ 1000 après avoir choisi un article du catalogue
+async function envoyerAmbiguiteQuantitePrix(phone, user, nombre, phoneId) {
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: t(user, 'ambiguous_qty_price').replace('{nombre}', nombre.toLocaleString('fr-FR')) },
+          action: {
+            buttons: [
+              { type: 'reply', reply: { id: 'ambig_qty', title: t(user, 'btn_its_quantity') } },
+              { type: 'reply', reply: { id: 'ambig_price', title: t(user, 'btn_its_price') } }
+            ]
+          }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+  } catch (err) {
+    console.error("Erreur envoyerAmbiguiteQuantitePrix:", err.response ? err.response.data : err.message);
+  }
+}
 
-  const rows = [{ id: 'catalog_add', title: '➕ Ajouter un article', description: 'Nouveau produit ou service' }];
+// Message "quelle quantité, et à quel prix ?" pour un article du catalogue (choix initial ou correction)
+async function envoyerDemandeQuantitePrix(phone, user, prod, phoneId) {
+  return await envoyerTexte(
+    phone,
+    t(user, 'catalog_product_chosen')
+      .replace('{nom}', prod.name)
+      .replace('{prix}', prod.price.toLocaleString('fr-FR')),
+    phoneId
+  );
+}
+
+// Contrôle commun à tous les chemins d'ajout d'articles (catalogue, Mode Express, sélection groupée) : une
+// ligne est jugée anormale si son total dépasse 10 000 000 FCFA ou si sa quantité atteint 999.
+function depasseSeuilControle(qty, finalPrice) {
+  return finalPrice > 10000000 || qty >= 999;
+}
+
+// Demande confirmation ("Vérifie ta saisie") pour une ou plusieurs lignes dépassant le seuil de contrôle —
+// réutilisée par tous les chemins d'ajout, qu'il s'agisse d'un seul article ou d'un lot.
+async function envoyerConfirmationGrandeSaisie(phone, user, items, phoneId) {
+  let body = `*${t(user, 'confirm_large_item_header')}*\n`;
+  items.forEach((item, i) => {
+    body += t(user, 'cart_item_line')
+      .replace('{index}', i + 1)
+      .replace('{nom}', item.name)
+      .replace('{qte}', item.qty)
+      .replace('{prix}', item.total_price.toLocaleString('fr-FR'));
+  });
+  body += t(user, 'confirm_large_item_question');
+
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: body },
+          action: {
+            buttons: [
+              { type: 'reply', reply: { id: 'confirm_large_item_yes', title: t(user, 'btn_confirm_large_item') } },
+              { type: 'reply', reply: { id: 'confirm_large_item_edit', title: t(user, 'btn_correct_entry') } }
+            ]
+          }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+  } catch (err) {
+    console.error("Erreur envoyerConfirmationGrandeSaisie:", err.response ? err.response.data : err.message);
+  }
+}
+
+// Finalise l'ajout d'un article : déclenche le contrôle de cohérence (grande ligne) si besoin, sinon ajoute direct au panier
+async function finaliserAjoutArticle(phone, user, conv, prod, qty, finalPrice, phoneId) {
+  if (!finalPrice || finalPrice <= 0) {
+    return await envoyerTexte(phone, t(user, 'catalog_price_error'), phoneId);
+  }
+
+  if (depasseSeuilControle(qty, finalPrice)) {
+    const item = { name: prod.name, qty, total_price: finalPrice, product_id: prod.id };
+    await supabase.from('conversations').update({
+      step: 'CONFIRM_LARGE_ITEM',
+      data: { ...conv.data, pending_origin: 'single', pending_items: [item] }
+    }).eq('phone_number', phone);
+    return await envoyerConfirmationGrandeSaisie(phone, user, [item], phoneId);
+  }
+
+  return await resoudreArticle(phone, user, conv, { name: prod.name, qty, total_price: finalPrice, product_id: prod.id }, phoneId);
+}
+
+// Ajoute effectivement un article au panier (vérifie le quota, met à jour la conversation, renvoie les boutons du panier)
+async function ajouterArticleAuPanier(phone, user, conv, item, phoneId) {
+  const panierExistant = conv.data.items && conv.data.items.length > 0;
+  if (!panierExistant && (!user.receipt_quota || user.receipt_quota <= 0)) {
+    return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
+  }
+
+  const items = [...(conv.data.items || []), item];
+  await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
+  return await envoyerBoutonsCart(phone, user, items, phoneId);
+}
+
+// Dirige un article résolu (quantité/prix validés) vers sa destination : panier normal (comportement
+// historique), remplacement d'un article existant depuis "Modifier la vente", ou ajout depuis cette même
+// liste — dans ces deux derniers cas, retour au récapitulatif et jamais de débit de crédit (conv.data.cible,
+// posé par ouvrirEditionVente / envoyerActionsArticleEdition / ouvrirCatalogueVendeur).
+async function resoudreArticle(phone, user, conv, item, phoneId) {
+  const cible = conv.data.cible;
+
+  if (cible && cible.mode === 'replace') {
+    const items = (conv.data.items || []).slice();
+    items[cible.index] = item;
+    return await afficherRecuEbauche(phone, user, items, conv.data.client_name, phoneId);
+  }
+
+  if (cible && cible.mode === 'append_to_summary') {
+    const items = [...(conv.data.items || []), item];
+    return await afficherRecuEbauche(phone, user, items, conv.data.client_name, phoneId);
+  }
+
+  return await ajouterArticleAuPanier(phone, user, conv, item, phoneId);
+}
+
+// Traite la saisie "quantité, prix" (ou quantité seule) pour un article du catalogue, en détectant l'ambiguïté
+// d'un nombre seul ≥ 1000 (quantité ou prix ?) avant de finaliser l'ajout au panier.
+async function traiterSaisieQuantitePrix(phone, user, conv, prod, text, phoneId) {
+  let qty, finalPrice;
+
+  if (text.includes(',')) {
+    const parts = text.split(',');
+    qty = parseNombre(parts[0]) || 1;
+    finalPrice = parseNombre(parts[1]);
+  } else {
+    const nombre = parseNombre(text);
+    if (nombre >= 1000) {
+      await supabase.from('conversations').update({
+        step: 'NEGOTIATE_PRICE_AMBIGUOUS',
+        data: { ...conv.data, ambiguous_number: nombre }
+      }).eq('phone_number', phone);
+      return await envoyerAmbiguiteQuantitePrix(phone, user, nombre, phoneId);
+    }
+    qty = nombre || 1;
+    finalPrice = prod.price * qty;
+  }
+
+  return await finaliserAjoutArticle(phone, user, conv, prod, qty, finalPrice, phoneId);
+}
+
+// 3. Ouvrir le catalogue interactif du vendeur
+async function ouvrirCatalogueVendeur(phone, user, conv, phoneId, page = 0) {
+  const CATALOG_PAGE_SIZE = 8;
+  // Tri explicite et stable, fait côté code plutôt qu'en base : alphabétique insensible à la casse
+  // (comparaison sur les noms passés en minuscules, indépendante de la collation de la base), avec
+  // l'id en départage pour un ordre déterministe même entre deux articles de même nom.
+  const { data: tousLesProduits } = await supabase.from('products').select('*').eq('user_phone', phone);
+  const produitsTries = (tousLesProduits || []).slice().sort((a, b) => {
+    const nomA = (a.name || '').toLowerCase();
+    const nomB = (b.name || '').toLowerCase();
+    if (nomA < nomB) return -1;
+    if (nomA > nomB) return 1;
+    return Number(a.id) - Number(b.id);
+  });
+  const totalProducts = produitsTries.length;
+  const products = produitsTries.slice(page * CATALOG_PAGE_SIZE, page * CATALOG_PAGE_SIZE + CATALOG_PAGE_SIZE);
+
+  const rows = [{ id: 'catalog_add', title: t(user, 'catalog_add_row_title'), description: t(user, 'catalog_add_row_desc') }];
   (products || []).forEach(p => rows.push({
     id: `prod_${p.id}`,
     title: p.name.substring(0, 24),
-    description: p.price ? `${p.price.toLocaleString('fr-FR')} FCFA` : 'Prix flexible'
+    description: p.price ? `${p.price.toLocaleString('fr-FR')} FCFA` : t(user, 'catalog_flexible_price')
   }));
+
+  const hasMore = (totalProducts || 0) > (page + 1) * CATALOG_PAGE_SIZE;
+  if (hasMore) {
+    rows.push({ id: `catalog_page_${page + 1}`, title: t(user, 'catalog_more_items') });
+  } else if (page > 0) {
+    rows.push({ id: 'catalog_page_0', title: t(user, 'catalog_back_to_start') });
+  }
 
   try {
     await axios.post(
@@ -309,11 +873,11 @@ async function ouvrirCatalogueVendeur(phone, user, conv, phoneId) {
         type: 'interactive',
         interactive: {
           type: 'list',
-          header: { type: 'text', text: 'CATALOGUE B-TICKET' },
-          body: { text: products && products.length > 0 ? 'Tape tes articles d\'un coup : Nom, Quantité, Prix (optionnel) — un par ligne. Ou choisis-en un seul ci-dessous.' : "Ton catalogue est vide — ajoute ton premier article." },
-          footer: { text: 'B-Ticket Express' },
+          header: { type: 'text', text: t(user, 'catalog_header') },
+          body: { text: products && products.length > 0 ? t(user, 'catalog_body_filled') : t(user, 'catalog_body_empty') },
+          footer: { text: 'B-Ticket' },
           action: {
-            button: 'Choisir un produit',
+            button: t(user, 'catalog_list_button'),
             sections: [{ title: 'Produits disponibles', rows: rows }]
           }
         }
@@ -332,7 +896,11 @@ async function ouvrirCatalogueVendeur(phone, user, conv, phoneId) {
   await supabase.from('conversations').upsert({
     phone_number: phone,
     step: 'CATALOG_BULK_SELECT',
-    data: { items: (conv && conv.data && conv.data.items) ? conv.data.items : [] }
+    data: {
+      items: (conv && conv.data && conv.data.items) ? conv.data.items : [],
+      cible: conv && conv.data && conv.data.cible,
+      client_name: conv && conv.data && conv.data.client_name
+    }
   });
 }
 
@@ -347,11 +915,19 @@ async function previsualiserCreditsMensuels() {
   return { currentMonth, count: users ? users.length : 0, phones: users ? users.map(u => u.phone_number) : [] };
 }
 
-async function executerCreditsMensuels(currentMonth, phones) {
+async function executerCreditsMensuels(currentMonth, phones, phoneId) {
   for (const phone of phones) {
-    const { data: u } = await supabase.from('users').select('receipt_quota').eq('phone_number', phone).single();
+    const { data: u } = await supabase.from('users').select('*').eq('phone_number', phone).single();
     const newQuota = (u?.receipt_quota || 0) + 15;
     await supabase.from('users').update({ receipt_quota: newQuota, last_free_credit_month: currentMonth }).eq('phone_number', phone);
+    if (u) {
+      await envoyerNotificationFiable(phone, u, {
+        cleTexte: 'monthly_credit_notification',
+        remplacements: [['{quota}', 15], ['{total}', newQuota]],
+        nomModele: TEMPLATE_CREDIT_MENSUEL,
+        parametresModele: [u.first_name || u.shop_name || '', 15, formaterSolde(newQuota, u.language === 'en' ? 'en' : 'fr')]
+      }, phoneId);
+    }
   }
 }
 
@@ -367,8 +943,8 @@ async function envoyerDemandeClient(phone, user, conv, phoneId) {
         type: 'interactive',
         interactive: {
           type: 'button',
-          body: { text: "Dernière étape. À quel nom est ce reçu ? Écris le nom de ton client, ou appuie sur Passer." },
-          action: { buttons: [{ type: 'reply', reply: { id: 'btn_client_default', title: 'Passer' } }] }
+          body: { text: t(user, 'ask_client_name') },
+          action: { buttons: [{ type: 'reply', reply: { id: 'btn_client_default', title: t(user, 'btn_skip') } }] }
         }
       },
       { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
@@ -379,20 +955,20 @@ async function envoyerDemandeClient(phone, user, conv, phoneId) {
 }
 // 5. Afficher le récapitulatif avant impression finale
 async function afficherRecuEbauche(phone, user, items, clientName, phoneId) {
-  let recap = `*RÉCAPITULATIF DE LA VENTE*\n`;
-  recap += `Boutique : *${user.shop_name}*\n`;
-  recap += `👤 Client : *${clientName}*\n`;
-  recap += `-----------------------------------\n`;
+  let recap = `*${t(user, 'sale_summary_title')}*\n`;
+  recap += t(user, 'sale_summary_customer_line').replace('{client}', clientName);
 
   let total = 0;
-  items.forEach((item, i) => {
-    recap += `${i + 1}. *${item.name}* (x${item.qty}) : ${item.total_price.toLocaleString('fr-FR')} FCFA\n`;
+  items.forEach((item) => {
+    recap += t(user, 'sale_summary_line')
+      .replace('{qte}', item.qty)
+      .replace('{nom}', item.name)
+      .replace('{prix}', item.total_price.toLocaleString('fr-FR'));
     total += item.total_price;
   });
 
-  recap += `-----------------------------------\n`;
-  recap += `💰 *TOTAL À PAYER : ${total.toLocaleString('fr-FR')} FCFA*\n\n`;
-  recap += `On génère le reçu ? (Il te reste ${user.receipt_quota} reçus)`;
+  recap += t(user, 'sale_summary_total_line').replace('{total}', total.toLocaleString('fr-FR'));
+  recap += t(user, 'sale_summary_confirm').replace('{solde}', formaterSolde(user.receipt_quota, user.language));
 
   await supabase.from('conversations').upsert({
     phone_number: phone,
@@ -413,8 +989,9 @@ async function afficherRecuEbauche(phone, user, items, clientName, phoneId) {
           body: { text: recap },
           action: {
             buttons: [
-              { type: 'reply', reply: { id: 'btn_validate_recu', title: '📄 Générer le Reçu' } },
-              { type: 'reply', reply: { id: 'btn_cancel_sale', title: '❌ Annuler' } }
+              { type: 'reply', reply: { id: 'btn_validate_recu', title: t(user, 'btn_generate_receipt') } },
+              { type: 'reply', reply: { id: 'btn_edit_sale', title: t(user, 'btn_edit_sale') } },
+              { type: 'reply', reply: { id: 'btn_cancel_sale', title: t(user, 'btn_cancel') } }
             ]
           }
         }
@@ -428,6 +1005,120 @@ async function afficherRecuEbauche(phone, user, items, clientName, phoneId) {
     );
   } catch (err) {
     console.error("Erreur afficherRecuEbauche:", err.response ? err.response.data : err.message);
+  }
+}
+
+// Liste "Modifier la vente" : une ligne Client, une ligne par article (identifiée par son numéro, pas par
+// son nom, pour rester correcte même entre deux articles homonymes), une ligne "Ajouter un article".
+// Pagine à 7 articles par page au-delà de 8 (laisse une ligne pour "Plus d'articles" sous la limite de 10
+// lignes WhatsApp : 1 client + 7 articles + 1 ajout + 1 navigation = 10).
+async function ouvrirEditionVente(phone, user, items, clientName, phoneId, page = 0) {
+  const pagine = items.length > 8;
+  const taillePage = pagine ? 7 : items.length;
+  const indexDebut = page * taillePage;
+  const itemsPage = items.slice(indexDebut, indexDebut + taillePage);
+
+  const rows = [{
+    id: 'edit_client',
+    title: t(user, 'edit_client_row_title').slice(0, 24),
+    description: String(clientName || 'Client').slice(0, 72)
+  }];
+
+  itemsPage.forEach((item, i) => {
+    const indexGlobal = indexDebut + i;
+    const qty = Math.max(1, Number(item.qty || 1));
+    const total = Number(item.total_price || 0);
+    rows.push({
+      id: `edit_item_${indexGlobal}`,
+      title: t(user, 'edit_item_row_title').replace('{n}', indexGlobal + 1).slice(0, 24),
+      description: `${qty} x ${String(item.name || '').slice(0, 30)} = ${total.toLocaleString('fr-FR')} FCFA`.slice(0, 72)
+    });
+  });
+
+  rows.push({ id: 'edit_add_item', title: t(user, 'btn_add_article').slice(0, 24) });
+
+  const hasMore = pagine && items.length > (page + 1) * taillePage;
+  if (hasMore) {
+    rows.push({ id: `edit_page_${page + 1}`, title: t(user, 'catalog_more_items') });
+  } else if (pagine && page > 0) {
+    rows.push({ id: 'edit_page_0', title: t(user, 'catalog_back_to_start') });
+  }
+
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'list',
+          header: { type: 'text', text: t(user, 'edit_sale_list_header') },
+          body: { text: t(user, 'edit_sale_list_body') },
+          footer: { text: 'B-Ticket' },
+          action: {
+            button: t(user, 'btn_choose'),
+            sections: [{ title: t(user, 'edit_sale_list_header'), rows }]
+          }
+        }
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${META_ACCESS_TOKEN}`,
+          'Content-Type': 'application/json'
+        }
+      }
+    );
+  } catch (err) {
+    console.error("Erreur ouvrirEditionVente:", err.response ? err.response.data : err.message);
+  }
+
+  await supabase.from('conversations').upsert({
+    phone_number: phone,
+    step: 'EDIT_SALE_MENU',
+    data: { items, client_name: clientName }
+  });
+}
+
+// Boutons d'action pour un article précis depuis la liste "Modifier la vente"
+async function envoyerActionsArticleEdition(phone, user, item, phoneId) {
+  const qty = Math.max(1, Number(item.qty || 1));
+  const total = Number(item.total_price || 0).toLocaleString('fr-FR');
+  const body = t(user, 'edit_item_action_body')
+    .replace('{qte}', qty)
+    .replace('{nom}', item.name)
+    .replace('{total}', total);
+
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: body },
+          action: {
+            buttons: [
+              { type: 'reply', reply: { id: 'edit_item_qtyprice', title: t(user, 'btn_qty_price') } },
+              { type: 'reply', reply: { id: 'edit_item_remove', title: t(user, 'btn_remove') } },
+              { type: 'reply', reply: { id: 'edit_item_back', title: t(user, 'btn_back') } }
+            ]
+          }
+        }
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${META_ACCESS_TOKEN}`,
+          'Content-Type': 'application/json'
+        }
+      }
+    );
+  } catch (err) {
+    console.error("Erreur envoyerActionsArticleEdition:", err.response ? err.response.data : err.message);
   }
 }
 
@@ -509,7 +1200,7 @@ async function traiterSelectionGroupee(phone, user, text, existingItems) {
     const qty = parts[1] ? (parseNombre(parts[1]) || 1) : 1;
     const totalPrice = product.price * qty;
 
-    items.push({ name: product.name, qty, total_price: totalPrice });
+    items.push({ name: product.name, qty, total_price: totalPrice, product_id: product.id });
   }
 
   return { items, invalidLines };
@@ -646,15 +1337,8 @@ const PAWAPAY_NOM_AFFICHAGE_OPERATEUR = { MTN: 'MTN', ORANGE: 'Orange' };
 
 // Orange Money pawaPay pas encore actif en prod (PAWAPAY_ORANGE_ENABLED=false) : message court + recharge
 // manuelle existante (code marchand) ou MTN, sans jamais lancer de dépôt pawaPay pour Orange.
-async function refuserOrangeIndisponiblePawaPay(phone, phoneId) {
-  await envoyerTexte(phone,
-    `Le paiement automatique par Orange Money n'est pas encore disponible.\n` +
-    `Pour recharger maintenant, utilise un numéro MTN Mobile Money (le tien ou celui d'un proche) :\n` +
-    `1. Tape RECHARGE\n` +
-    `2. Choisis ton pack\n` +
-    `3. Touche « Un autre numéro » et écris le numéro MTN\n` +
-    `Orange Money arrive bientôt.`,
-    phoneId);
+async function refuserOrangeIndisponiblePawaPay(phone, phoneId, user) {
+  await envoyerTexte(phone, t(user, 'pawapay_orange_unavailable'), phoneId);
   return await supabase.from('conversations').delete().eq('phone_number', phone);
 }
 
@@ -663,11 +1347,11 @@ async function refuserOrangeIndisponiblePawaPay(phone, phoneId) {
 // PAWAPAY_CONFIRM_DEPOSIT, provider déjà fixé). Si elle échoue (numéro inconnu, erreur réseau, hors Cameroun),
 // retombe sur les boutons MTN/Orange (étape PAWAPAY_CHOOSE_NETWORK) comme avant. Le crédit, lui, reste
 // toujours sur user.phone_number.
-async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
+async function demarrerChoixReseauPawaPay(phone, phoneId, user, pack, payerPhone) {
   const predicted = await predireOperateurPawaPay(payerPhone);
 
   if (predicted === 'ORANGE' && !PAWAPAY_ORANGE_ENABLED) {
-    return await refuserOrangeIndisponiblePawaPay(phone, phoneId);
+    return await refuserOrangeIndisponiblePawaPay(phone, phoneId, user);
   }
 
   if (predicted === 'MTN' || predicted === 'ORANGE') {
@@ -687,12 +1371,15 @@ async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
           interactive: {
             type: 'button',
             body: {
-              text: `Tu vas payer *${pack.amount.toLocaleString('fr-FR')} FCFA* avec *${PAWAPAY_NOM_AFFICHAGE_OPERATEUR[predicted]}*, depuis le numéro ${masquerNumeroPawaPay(payerPhone)}.\n\nTu recevras une demande de code PIN sur ton téléphone.`
+              text: t(user, 'pawapay_payment_summary')
+                .replace('{montant}', pack.amount.toLocaleString('fr-FR'))
+                .replace('{reseau}', PAWAPAY_NOM_AFFICHAGE_OPERATEUR[predicted])
+                .replace('{numero}', masquerNumeroPawaPay(payerPhone))
             },
             action: {
               buttons: [
-                { type: 'reply', reply: { id: 'pawapay_confirm', title: 'Confirmer' } },
-                { type: 'reply', reply: { id: 'pawapay_cancel', title: 'Annuler' } }
+                { type: 'reply', reply: { id: 'pawapay_confirm', title: t(user, 'btn_confirm') } },
+                { type: 'reply', reply: { id: 'pawapay_cancel', title: t(user, 'btn_cancel') } }
               ]
             }
           }
@@ -724,7 +1411,7 @@ async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
         type: 'interactive',
         interactive: {
           type: 'button',
-          body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nTu paies avec quel réseau ?` },
+          body: { text: t(user, 'pawapay_choose_network').replace('{n}', pack.credits).replace('{montant}', pack.amount.toLocaleString('fr-FR')) },
           action: { buttons: boutons }
         }
       },
@@ -736,16 +1423,15 @@ async function demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone) {
 }
 
 // Demande au vendeur quel numéro va payer (boutons "Mon numéro WhatsApp" / "Un autre numéro").
-// Appelée après le choix du pack, et depuis "Changer de numéro" lors de la confirmation du dépôt.
-async function demanderNumeroPayeurPawaPay(phone, phoneId, pack) {
+async function demanderNumeroPayeurPawaPay(phone, phoneId, user, pack) {
   await supabase.from('conversations').upsert({
     phone_number: phone,
     step: 'PAWAPAY_CHOOSE_PAYER',
     data: { pack }
   });
 
-  const boutonSoi = { type: 'reply', reply: { id: 'pawapay_payer_self', title: 'Mon numéro WhatsApp' } };
-  const boutonAutre = { type: 'reply', reply: { id: 'pawapay_payer_other', title: 'Un autre numéro' } };
+  const boutonSoi = { type: 'reply', reply: { id: 'pawapay_payer_self', title: t(user, 'btn_my_whatsapp_number') } };
+  const boutonAutre = { type: 'reply', reply: { id: 'pawapay_payer_other', title: t(user, 'btn_other_number') } };
 
   try {
     await axios.post(
@@ -755,7 +1441,7 @@ async function demanderNumeroPayeurPawaPay(phone, phoneId, pack) {
         type: 'interactive',
         interactive: {
           type: 'button',
-          body: { text: `💳 *${pack.credits} reçus — ${pack.amount.toLocaleString('fr-FR')} FCFA*\n\nQuel numéro va payer ?` },
+          body: { text: t(user, 'pawapay_ask_payer').replace('{n}', pack.credits).replace('{montant}', pack.amount.toLocaleString('fr-FR')) },
           action: { buttons: [boutonSoi, boutonAutre] }
         }
       },
@@ -771,7 +1457,7 @@ async function demanderNumeroPayeurPawaPay(phone, phoneId, pack) {
 async function lancerDepotPawaPayEtRepondre(phone, phoneId, user, pack, payerPhone, providerCode) {
   if (providerCode === PAWAPAY_PROVIDERS.ORANGE && !PAWAPAY_ORANGE_ENABLED) {
     // Garde-fou : Orange désactivé, on ne lance jamais de dépôt même si ce chemin a été atteint autrement.
-    return await refuserOrangeIndisponiblePawaPay(phone, phoneId);
+    return await refuserOrangeIndisponiblePawaPay(phone, phoneId, user);
   }
 
   const depositId = crypto.randomUUID();
@@ -794,7 +1480,7 @@ async function lancerDepotPawaPayEtRepondre(phone, phoneId, user, pack, payerPho
     console.error("[pawapay] dépôt rejeté — raison exacte:", JSON.stringify(reponse.failureReason || reponse));
     await supabase.from('recharge_payments').update({ status: 'failed' }).eq('deposit_id', depositId);
     return await envoyerTexte(phone,
-      "Le paiement n'a pas pu être lancé. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
+      t(user, 'pawapay_payment_failed'),
       phoneId);
   }
 
@@ -805,7 +1491,7 @@ async function lancerDepotPawaPayEtRepondre(phone, phoneId, user, pack, payerPho
   // ACCEPTED, ou statut incertain (ex: HTTP 500/UNKNOWN_ERROR) : on ne suppose jamais un échec ici,
   // le callback ou le filet de sécurité revérifieront auprès de pawaPay.
   return await envoyerTexte(phone,
-    "💳 Vérifie ton téléphone et confirme avec ton code secret.",
+    t(user, 'pawapay_deposit_started'),
     phoneId);
 }
 
@@ -840,11 +1526,16 @@ async function traiterDepotFinalise(depositId) {
     if (nouveauSolde === null) return statutReel; // déjà crédité par un autre appel concurrent
 
     const { data: vendeur } = await supabase.from('users').select('*').eq('phone_number', paiement.phone_number).single();
-    await envoyerTexte(
-      paiement.phone_number,
-      t(vendeur, 'recharge_success').replace('{quota}', paiement.pack_credits).replace('{total}', nouveauSolde),
-      WHATSAPP_PHONE_NUMBER_ID
-    );
+    await envoyerNotificationFiable(paiement.phone_number, vendeur, {
+      cleTexte: 'recharge_success',
+      remplacements: [['{quota}', paiement.pack_credits], ['{total}', nouveauSolde]],
+      nomModele: TEMPLATE_RECHARGE_CONFIRMEE,
+      parametresModele: [
+        vendeur ? (vendeur.first_name || vendeur.shop_name || '') : '',
+        paiement.pack_credits,
+        formaterSolde(nouveauSolde, vendeur && vendeur.language === 'en' ? 'en' : 'fr')
+      ]
+    }, WHATSAPP_PHONE_NUMBER_ID);
   } else if (statutReel === 'FAILED') {
     pawapayDernierStatutLogue.delete(depositId);
     const statutOrigine = paiement.status;
@@ -858,9 +1549,10 @@ async function traiterDepotFinalise(depositId) {
     if (!maj || maj.length === 0) return statutReel;
 
     if (statutOrigine === 'pending') {
+      const { data: vendeur } = await supabase.from('users').select('language').eq('phone_number', paiement.phone_number).single();
       await envoyerTexte(
         paiement.phone_number,
-        "Le paiement n'a pas abouti. Aucun montant n'a été débité.\n\nTape *RECHARGE* pour réessayer.",
+        t(vendeur, 'pawapay_payment_failed'),
         WHATSAPP_PHONE_NUMBER_ID
       );
     }
@@ -876,6 +1568,12 @@ async function traiterDepotFinalise(depositId) {
 const PAWAPAY_NOT_FOUND_TIMEOUT_MS = 30 * 60 * 1000;
 const PAWAPAY_RECONCILIATION_RECHECK_MS = 20 * 60 * 1000; // rythme lent (15-30 min) pour un dépôt déjà vu en IN_RECONCILIATION
 const PAWAPAY_RECONCILIATION_EXPIRE_MS = 48 * 60 * 60 * 1000;
+
+// Retard entre deux tentatives d'envoi après un échec (vendeur/admin, notification IN_RECONCILIATION) :
+// évite de retenter à chaque passage du filet (60s) tant qu'un essai a déjà échoué récemment. En mémoire
+// (durée de vie du process) : un redémarrage ne cause qu'un essai immédiat de plus, sans conséquence.
+const RECONCILIATION_NOTIF_RETRY_MS = 15 * 60 * 1000;
+const dernierEssaiNotificationReconciliation = new Map(); // `${deposit_id}:vendor`/`:admin` -> timestamp du dernier échec
 
 // Protège contre le chevauchement : un passage ne démarre pas si le précédent tourne encore.
 let verificationPawapayEnCours = false;
@@ -902,6 +1600,7 @@ async function verifierPaiementsPawapayEnAttente() {
 
       const statutReel = await traiterDepotFinalise(paiement.deposit_id);
       await supabase.from('recharge_payments').update({ last_checked_at: new Date().toISOString() }).eq('deposit_id', paiement.deposit_id);
+      const { data: vendeurPourLangue } = await supabase.from('users').select('language').eq('phone_number', paiement.phone_number).single();
 
     if (statutReel === 'NOT_FOUND') {
       const tropVieuxNotFound = Date.now() - new Date(paiement.created_at).getTime() > PAWAPAY_NOT_FOUND_TIMEOUT_MS;
@@ -925,42 +1624,46 @@ async function verifierPaiementsPawapayEnAttente() {
         if (maj && maj.length > 0) {
           await envoyerTexte(
             paiement.phone_number,
-            "On n'a pas reçu de confirmation de ton paiement. Si ton compte a été débité, ton solde sera crédité dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.",
+            t(vendeurPourLangue, 'pawapay_expired') + (SUPPORT_CONTACT ? t(vendeurPourLangue, 'pawapay_expired_contact').replace('{contact}', SUPPORT_CONTACT) : ''),
             WHATSAPP_PHONE_NUMBER_ID
           );
         }
         continue;
       }
 
-      const { data: majVendeurNotif } = await supabase
-        .from('recharge_payments')
-        .update({ vendor_notified_at: new Date().toISOString() })
-        .eq('deposit_id', paiement.deposit_id)
-        .is('vendor_notified_at', null)
-        .select();
-
-      if (majVendeurNotif && majVendeurNotif.length > 0) {
-        await envoyerTexte(
+      // Drapeaux posés UNIQUEMENT après un envoi réussi (jamais avant) ; un échec attend
+      // RECONCILIATION_NOTIF_RETRY_MS avant de retenter, plutôt que de rejouer à chaque passage (60s).
+      const cleVendeur = `${paiement.deposit_id}:vendor`;
+      const dernierEchecVendeur = dernierEssaiNotificationReconciliation.get(cleVendeur);
+      if (!paiement.vendor_notified_at && (!dernierEchecVendeur || Date.now() - dernierEchecVendeur >= RECONCILIATION_NOTIF_RETRY_MS)) {
+        const succesVendeur = await envoyerTexte(
           paiement.phone_number,
-          "Ton paiement est en cours de vérification, on revient vers toi.",
+          t(vendeurPourLangue, 'pawapay_reconciliation_vendor'),
           WHATSAPP_PHONE_NUMBER_ID
         );
+        if (succesVendeur) {
+          await supabase.from('recharge_payments').update({ vendor_notified_at: new Date().toISOString() }).eq('deposit_id', paiement.deposit_id);
+          dernierEssaiNotificationReconciliation.delete(cleVendeur);
+        } else {
+          dernierEssaiNotificationReconciliation.set(cleVendeur, Date.now());
+        }
       }
 
       if (ADMIN_PHONE) {
-        const { data: majAdminNotif } = await supabase
-          .from('recharge_payments')
-          .update({ admin_notified_at: new Date().toISOString() })
-          .eq('deposit_id', paiement.deposit_id)
-          .is('admin_notified_at', null)
-          .select();
-
-        if (majAdminNotif && majAdminNotif.length > 0) {
-          await envoyerTexte(
+        const cleAdmin = `${paiement.deposit_id}:admin`;
+        const dernierEchecAdmin = dernierEssaiNotificationReconciliation.get(cleAdmin);
+        if (!paiement.admin_notified_at && (!dernierEchecAdmin || Date.now() - dernierEchecAdmin >= RECONCILIATION_NOTIF_RETRY_MS)) {
+          const succesAdmin = await envoyerTexte(
             ADMIN_PHONE,
-            `⚠️ Paiement pawaPay en vérification prolongée (IN_RECONCILIATION) — depositId ${paiement.deposit_id}, vendeur ${masquerNumeroPawaPay(paiement.phone_number)}.`,
+            `Paiement pawaPay en vérification prolongée (IN_RECONCILIATION)\nDépôt : ${paiement.deposit_id}\nVendeur : ${masquerNumeroPawaPay(paiement.phone_number)}`,
             WHATSAPP_PHONE_NUMBER_ID
           );
+          if (succesAdmin) {
+            await supabase.from('recharge_payments').update({ admin_notified_at: new Date().toISOString() }).eq('deposit_id', paiement.deposit_id);
+            dernierEssaiNotificationReconciliation.delete(cleAdmin);
+          } else {
+            dernierEssaiNotificationReconciliation.set(cleAdmin, Date.now());
+          }
         }
       }
 
@@ -991,7 +1694,7 @@ async function verifierPaiementsPawapayEnAttente() {
     if (maj && maj.length > 0) {
       await envoyerTexte(
         paiement.phone_number,
-        "On n'a pas reçu de confirmation de ton paiement. Si ton compte a été débité, ton solde sera crédité dès que la confirmation arrive. Sinon, tape *RECHARGE* pour réessayer.",
+        t(vendeurPourLangue, 'pawapay_expired') + (SUPPORT_CONTACT ? t(vendeurPourLangue, 'pawapay_expired_contact').replace('{contact}', SUPPORT_CONTACT) : ''),
         WHATSAPP_PHONE_NUMBER_ID
       );
     }
@@ -1021,15 +1724,15 @@ async function envoyerListeAttente(phone, phoneId) {
   const { data: pendingRecharges } = await supabase.from('recharge_requests').select('*').eq('status', 'pending').limit(5);
 
   if ((!pendingUsers || pendingUsers.length === 0) && (!pendingRecharges || pendingRecharges.length === 0)) {
-    return await envoyerTexte(phone, "✅ Rien en attente.", phoneId);
+    return await envoyerTexte(phone, "Rien en attente.", phoneId);
   }
 
   const sections = [];
   if (pendingUsers && pendingUsers.length > 0) {
     sections.push({
-      title: 'Inscriptions',
+      title: 'Comptes bloqués',
       rows: pendingUsers.map(u => ({
-        id: `approve_${u.phone_number}`,
+        id: `unblock_${u.phone_number}`,
         title: u.shop_name.substring(0, 24),
         description: `${u.first_name || ''} · ${u.phone_number}`
       }))
@@ -1054,8 +1757,8 @@ async function envoyerListeAttente(phone, phoneId) {
         type: 'interactive',
         interactive: {
           type: 'list',
-          header: { type: 'text', text: '⏳ EN ATTENTE' },
-          body: { text: 'Sélectionnez un élément à traiter :' },
+          header: { type: 'text', text: 'En attente' },
+          body: { text: 'Choisis un élément à traiter :' },
           action: { button: 'Voir la liste', sections }
         }
       },
@@ -1093,7 +1796,7 @@ async function approuverVendeur(targetPhone, baseQuota, phoneId) {
 // Crée le compte vendeur, l'approuve immédiatement (approuverVendeur) et notifie ADMIN_PHONE.
 // Utilisée à la fin normale de l'onboarding (ONBOARDING_SHOP_NAME) et pour finaliser une conversation
 // restée sur une ancienne étape d'onboarding supprimée (ONBOARDING_CATALOG, ONBOARDING_LOGO).
-async function finaliserInscriptionVendeur(phone, firstName, shopName, referredBy, phoneId) {
+async function finaliserInscriptionVendeur(phone, firstName, shopName, referredBy, phoneId, language) {
   await supabase.from('users').insert([{
     phone_number: phone,
     first_name: firstName,
@@ -1101,34 +1804,29 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
     logo_url: null,
     is_approved: false,
     receipt_quota: 0,
-    referred_by: referredBy || null
+    referred_by: referredBy || null,
+    language: language || 'fr'
   }]);
   await supabase.from('conversations').delete().eq('phone_number', phone);
 
   await approuverVendeur(phone, QUOTA_DEFAUT_APPROBATION, phoneId);
 
   if (ADMIN_PHONE) {
-    try {
-      await axios.post(
-        `https://graph.facebook.com/v18.0/${phoneId}/messages`,
-        {
-          messaging_product: 'whatsapp', recipient_type: 'individual', to: ADMIN_PHONE,
-          type: 'interactive',
-          interactive: {
-            type: 'button',
-            body: { text: `Nouveau vendeur : ${shopName} (${masquerNumeroPawaPay(phone)})${referredBy ? ', parrainé' : ''}.` },
-            action: { buttons: [{ type: 'reply', reply: { id: `block_${phone}`, title: 'Bloquer' } }] }
-          }
-        },
-        { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
-      );
-    } catch (err) {
-      console.error("Erreur notification nouveau vendeur:", err.response ? err.response.data : err.message);
-    }
+    await envoyerNotificationFiable(ADMIN_PHONE, { language: 'fr' }, {
+      cleTexte: 'admin_nouveau_vendeur',
+      remplacements: [
+        ['{boutique}', shopName],
+        ['{numero}', masquerNumeroPawaPay(phone)],
+        ['{parraine}', referredBy ? ' · parrainé' : '']
+      ],
+      nomModele: TEMPLATE_ADMIN_NOUVEAU_VENDEUR,
+      parametresModele: [shopName, masquerNumeroPawaPay(phone)],
+      boutonPayload: `block_${phone}`,
+      boutonLibreTitre: 'Bloquer'
+    }, phoneId);
   }
 }
 
-// 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4, HD, footer fixe en bas
 // 8. GENERATION ET ENVOI DE L'IMAGE REÇU — format A4/mobile net, hiérarchie pro, footer fixe en bas
 async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
   try {
@@ -1136,16 +1834,15 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     // du contrôle déjà fait en amont dans traiterMessageEntrant (ferme la fenêtre entre les deux).
     const { data: userActuel } = await supabase.from('users').select('is_approved').eq('phone_number', user.phone_number).single();
     if (!userActuel || !userActuel.is_approved) {
-      return await envoyerTexte(phone, MESSAGE_COMPTE_SUSPENDU, phoneId);
+      return await envoyerTexte(phone, messageCompteSuspendu(user), phoneId);
     }
 
     if (!user.receipt_quota || user.receipt_quota <= 0) {
-      return await envoyerTexte(
-        phone,
-        `⚠️ *Solde épuisé (0 reçu restant).*\n\nRecharge ton compte pour continuer à générer des reçus.`,
-        phoneId
-      );
+      return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
     }
+
+    const langRecu = user.language === 'en' ? 'en' : 'fr';
+    const localeRecu = langRecu === 'en' ? 'en-GB' : 'fr-FR';
 
     const safeItems = Array.isArray(items) ? items : [];
     const totalAmount = safeItems.reduce((sum, item) => sum + Number(item.total_price || 0), 0);
@@ -1169,6 +1866,10 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     const colQtyX = 535;
     const colUnitRight = 725;
     const colTotalRight = contentRight;
+    // Largeur max allouée à chaque montant avant qu'on réduise la taille de police (évite le chevauchement
+    // avec la colonne voisine quand le nombre a beaucoup de chiffres, ex. un total à 12 chiffres)
+    const colUnitMaxWidth = colUnitRight - (colQtyX + 50);
+    const colTotalMaxWidth = (colTotalRight - 8) - (colUnitRight + 20);
 
     let logoImg = null;
     if (user.logo_url) {
@@ -1193,8 +1894,20 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     const bordureDouce = '#E5DEC9';
     const bordureForte = '#015E54';
 
-    const formatFCFA = (n) => `${Number(n || 0).toLocaleString('fr-FR').replace(/\u00a0/g, ' ')} FCFA`;
-    const formatNum = (n) => `${Number(n || 0).toLocaleString('fr-FR').replace(/\u00a0/g, ' ')}`;
+    const formatFCFA = (n) => `${Number(n || 0).toLocaleString(localeRecu).replace(/\u00a0/g, ' ')} FCFA`;
+    const formatNum = (n) => `${Number(n || 0).toLocaleString(localeRecu).replace(/\u00a0/g, ' ')}`;
+
+    // Dessine un montant en r\u00e9duisant la taille de police si besoin pour qu'il tienne dans maxWidth
+    // (emp\u00eache un tr\u00e8s grand nombre de chevaucher la colonne voisine)
+    function dessinerNombreAjuste(ctx, text, x, y, maxWidth, taillePolice, taillePoliceMin, prefixePolice, famillePolice) {
+      let taille = taillePolice;
+      ctx.font = `${prefixePolice}${taille}px ${famillePolice}`;
+      while (taille > taillePoliceMin && ctx.measureText(text).width > maxWidth) {
+        taille -= 1;
+        ctx.font = `${prefixePolice}${taille}px ${famillePolice}`;
+      }
+      ctx.fillText(text, x, y);
+    }
 
     function drawRoundRect(ctx, x, y, w, h, r) {
       const radius = Math.min(r, w / 2, h / 2);
@@ -1205,6 +1918,22 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       ctx.arcTo(x, y + h, x, y, radius);
       ctx.arcTo(x, y, x + w, y, radius);
       ctx.closePath();
+    }
+
+    // Dessine une coche comme une forme vectorielle (et non le caractère "✓", dont le rendu dépend
+    // d'une police système pouvant manquer ce glyphe) ; (x0, y0) = coin haut-gauche de son carré englobant
+    function dessinerCoche(ctx, x0, y0, taille, couleur, epaisseur) {
+      ctx.save();
+      ctx.strokeStyle = couleur;
+      ctx.lineWidth = epaisseur;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x0, y0 + taille * 0.5);
+      ctx.lineTo(x0 + taille * 0.38, y0 + taille * 0.85);
+      ctx.lineTo(x0 + taille * 1.0, y0 + taille * 0.12);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Calcul dynamique de la hauteur (minimum ratio A4)
@@ -1297,7 +2026,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       ctx.fillRect(padX + 16, headerTopY + badgeSize - 10, badgeSize - 32, 4);
 
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 30px Georgia, serif';
+      ctx.font = 'bold 30px Georgia, serif, Inter';
       ctx.textAlign = 'center';
       ctx.fillText(initial, padX + badgeSize / 2, headerTopY + 8 + badgeSize / 2 + 10);
 
@@ -1306,30 +2035,30 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = textePrincipal;
-    ctx.font = 'bold 34px Georgia, serif';
+    ctx.font = 'bold 34px Georgia, serif, Inter';
     ctx.fillText(shopName.slice(0, 22), textStartX, headerTopY + 42, 430);
 
     ctx.fillStyle = texteSecondaire;
-    ctx.font = '20px sans-serif';
-    ctx.fillText('Reçu de paiement officiel', textStartX, headerTopY + 76);
+    ctx.font = '20px sans-serif, Inter';
+    ctx.fillText(langRecu === 'en' ? 'Payment receipt' : 'Reçu de paiement', textStartX, headerTopY + 76);
 
     // --- EN-TÊTE : DROITE (Type de document, N°, Date) ---
     const receiptNum = `#BT-${saleId}`;
     const now = new Date();
-    const dateStr = now.toLocaleDateString('fr-FR');
-    const timeStr = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    const dateStr = now.toLocaleDateString(localeRecu);
+    const timeStr = now.toLocaleTimeString(localeRecu, { hour: '2-digit', minute: '2-digit' });
 
     ctx.textAlign = 'right';
     ctx.fillStyle = vertProfond;
-    ctx.font = 'bold 36px Georgia, serif';
-    ctx.fillText('REÇU', contentRight, headerTopY + 38);
+    ctx.font = 'bold 36px Georgia, serif, Inter';
+    ctx.fillText(langRecu === 'en' ? 'RECEIPT' : 'REÇU', contentRight, headerTopY + 38);
 
     ctx.fillStyle = textePrincipal;
-    ctx.font = 'bold 20px ui-monospace, monospace';
-    ctx.fillText(`N° ${receiptNum}`, contentRight, headerTopY + 70);
+    ctx.font = 'bold 20px ui-monospace, monospace, Inter';
+    ctx.fillText(`${langRecu === 'en' ? 'No.' : 'N°'} ${receiptNum}`, contentRight, headerTopY + 70);
 
     ctx.fillStyle = texteMuet;
-    ctx.font = '18px sans-serif';
+    ctx.font = '18px sans-serif, Inter';
     ctx.fillText(`${dateStr} · ${timeStr}`, contentRight, headerTopY + 98);
 
     // Ligne de séparation
@@ -1350,11 +2079,11 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = texteMuet;
-    ctx.font = 'bold 15px sans-serif';
-    ctx.fillText('CLIENT / BÉNÉFICIAIRE', padX + 24, metaBoxTopY + 30);
+    ctx.font = 'bold 15px sans-serif, Inter';
+    ctx.fillText(langRecu === 'en' ? 'CUSTOMER' : 'CLIENT', padX + 24, metaBoxTopY + 30);
 
     ctx.fillStyle = textePrincipal;
-    ctx.font = 'bold 28px Georgia, serif';
+    ctx.font = 'bold 28px Georgia, serif, Inter';
     ctx.fillText(String(clientName || 'Client').slice(0, 34), padX + 24, metaBoxTopY + 66, 520);
 
     // Badge statut "PAYÉ" à droite dans le bloc
@@ -1371,19 +2100,28 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     ctx.stroke();
 
     ctx.fillStyle = vertProfond;
-    ctx.font = 'bold 16px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('✓ PAYÉ', badgeX + badgeW / 2, badgeY + 25);
+    ctx.font = 'bold 16px sans-serif, Inter';
+    const badgeLabel = langRecu === 'en' ? 'PAID' : 'PAYÉ';
+    const badgeLabelW = ctx.measureText(badgeLabel).width;
+    const badgeCheckSize = 14;
+    const badgeGap = 8;
+    const badgeBlockW = badgeCheckSize + badgeGap + badgeLabelW;
+    const badgeBlockX = badgeX + (badgeW - badgeBlockW) / 2;
+    const badgeCenterY = badgeY + badgeH / 2;
+
+    dessinerCoche(ctx, badgeBlockX, badgeCenterY - badgeCheckSize / 2, badgeCheckSize, vertProfond, 2.5);
+    ctx.textAlign = 'left';
+    ctx.fillText(badgeLabel, badgeBlockX + badgeCheckSize + badgeGap, badgeCenterY + 6);
 
     // --- EN-TÊTE DU TABLEAU ---
     ctx.fillStyle = texteSecondaire;
-    ctx.font = 'bold 16px sans-serif';
+    ctx.font = 'bold 16px sans-serif, Inter';
     ctx.textAlign = 'left';
-    ctx.fillText('DÉSIGNATION', padX, tableHeaderY);
+    ctx.fillText(langRecu === 'en' ? 'DESCRIPTION' : 'DÉSIGNATION', padX, tableHeaderY);
     ctx.textAlign = 'center';
-    ctx.fillText('QTÉ', colQtyX, tableHeaderY);
+    ctx.fillText(langRecu === 'en' ? 'QTY' : 'QTÉ', colQtyX, tableHeaderY);
     ctx.textAlign = 'right';
-    ctx.fillText('PRIX UNIT.', colUnitRight, tableHeaderY);
+    ctx.fillText(langRecu === 'en' ? 'UNIT PRICE' : 'PRIX UNIT.', colUnitRight, tableHeaderY);
     ctx.fillText('TOTAL', colTotalRight, tableHeaderY);
 
     ctx.strokeStyle = bordureForte;
@@ -1408,22 +2146,20 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
       ctx.textAlign = 'left';
       ctx.fillStyle = textePrincipal;
-      ctx.font = 'bold 23px Georgia, serif';
+      ctx.font = 'bold 23px Georgia, serif, Inter';
       ctx.fillText(String(item.name || 'Article').slice(0, 28), padX + 8, rowY, 370);
 
       ctx.textAlign = 'center';
       ctx.fillStyle = texteSecondaire;
-      ctx.font = '21px ui-monospace, monospace';
+      ctx.font = '21px ui-monospace, monospace, Inter';
       ctx.fillText(`${qty}`, colQtyX, rowY);
 
       ctx.textAlign = 'right';
       ctx.fillStyle = texteSecondaire;
-      ctx.font = '21px ui-monospace, monospace';
-      ctx.fillText(formatNum(unitPrice), colUnitRight, rowY);
+      dessinerNombreAjuste(ctx, formatNum(unitPrice), colUnitRight, rowY, colUnitMaxWidth, 21, 11, '', 'ui-monospace, monospace, Inter');
 
       ctx.fillStyle = textePrincipal;
-      ctx.font = 'bold 22px ui-monospace, monospace';
-      ctx.fillText(formatNum(lineTotal), colTotalRight - 8, rowY);
+      dessinerNombreAjuste(ctx, formatNum(lineTotal), colTotalRight - 8, rowY, colTotalMaxWidth, 22, 11, 'bold ', 'ui-monospace, monospace, Inter');
 
       ctx.strokeStyle = bordureDouce;
       ctx.lineWidth = 1.2;
@@ -1448,23 +2184,23 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = texteSecondaire;
-    ctx.font = 'bold 16px sans-serif';
-    ctx.fillText('MONTANT TOTAL RÉGLÉ', summaryBoxX + 24, summaryTopY + 34);
+    ctx.font = 'bold 16px sans-serif, Inter';
+    ctx.fillText(langRecu === 'en' ? 'TOTAL AMOUNT PAID' : 'MONTANT TOTAL RÉGLÉ', summaryBoxX + 24, summaryTopY + 34);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = vertProfond;
-    ctx.font = 'bold 32px ui-monospace, monospace';
+    ctx.font = 'bold 32px ui-monospace, monospace, Inter';
     ctx.fillText(formatFCFA(totalAmount), contentRight - 24, summaryTopY + 80, summaryBoxW - 48);
 
     // --- MESSAGE DE REMERCIEMENT ---
     ctx.textAlign = 'center';
     ctx.fillStyle = textePrincipal;
-    ctx.font = 'italic 22px Georgia, serif';
-    ctx.fillText('Merci pour votre confiance !', width / 2, noteY);
+    ctx.font = 'italic 22px Georgia, serif, Inter';
+    ctx.fillText(langRecu === 'en' ? 'Thank you for your trust!' : 'Merci pour votre confiance !', width / 2, noteY);
 
     ctx.fillStyle = texteMuet;
-    ctx.font = '16px sans-serif';
-    ctx.fillText('Document généré automatiquement via WhatsApp.', width / 2, noteY + 28);
+    ctx.font = '16px sans-serif, Inter';
+    ctx.fillText(langRecu === 'en' ? 'Document generated automatically via WhatsApp.' : 'Document généré automatiquement via WhatsApp.', width / 2, noteY + 28);
 
     // --- PIED DE PAGE FIXE ---
     ctx.strokeStyle = bordureDouce;
@@ -1487,12 +2223,12 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       brainiacsIconImg = null;
     }
 
-    const prefixText = 'Fait avec B-Ticket · un produit';
+    const prefixText = langRecu === 'en' ? 'Made with B-Ticket · a product of' : 'Fait avec B-Ticket · un produit';
     const brandText = 'Brainiacs';
 
-    ctx.font = '17px sans-serif';
+    ctx.font = '17px sans-serif, Inter';
     const wPrefix = ctx.measureText(prefixText).width;
-    ctx.font = 'bold 17px sans-serif';
+    ctx.font = 'bold 17px sans-serif, Inter';
     const wBrand = ctx.measureText(brandText).width;
 
     const iconH = 20;
@@ -1503,7 +2239,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = texteMuet;
-    ctx.font = '17px sans-serif';
+    ctx.font = '17px sans-serif, Inter';
     ctx.fillText(prefixText, cursorX, footerTextY);
     cursorX += wPrefix + gap;
 
@@ -1513,13 +2249,20 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     }
 
     ctx.fillStyle = vertProfond;
-    ctx.font = 'bold 17px sans-serif';
+    ctx.font = 'bold 17px sans-serif, Inter';
     ctx.fillText(brandText, cursorX, footerTextY);
 
     const imageBuffer = canvas.toBuffer('image/png');
     const mediaRes = await uploaderMediaWhatsApp(imageBuffer, 'image/png', phoneId);
 
     if (mediaRes && mediaRes.data && mediaRes.data.id) {
+      // Solde affiché dans la légende : quota moins 1, calculé avant la décrémentation (qui reste après l'envoi).
+      const newQuota = Math.max(0, user.receipt_quota - 1);
+      let caption = t(user, 'receipt_caption').replace('{client}', clientName).replace('{solde}', formaterSolde(newQuota, user.language));
+      if (newQuota <= 3) {
+        caption += t(user, 'receipt_low_balance');
+      }
+
       await axios.post(
         `https://graph.facebook.com/v18.0/${phoneId}/messages`,
         {
@@ -1529,14 +2272,13 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
           type: 'image',
           image: {
             id: mediaRes.data.id,
-            caption: `Voici le reçu pour *${clientName}* ! Prêt à être transféré. 🧾`
+            caption
           }
         },
         { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}` } }
       );
 
       // Décrémenter le quota uniquement après envoi réussi
-      const newQuota = Math.max(0, user.receipt_quota - 1);
       const { data: updateData, error: updateError } = await supabase
         .from('users')
         .update({ receipt_quota: newQuota })
@@ -1562,29 +2304,34 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
           if (majFilleul && majFilleul.length > 0) {
             user.receipt_quota = majFilleul[0].receipt_quota;
+            await envoyerTexte(phone,
+              t(user, 'referral_welcome_bonus').replace('{bonus}', REFERRAL_BONUS_FILLEUL).replace('{solde}', formaterSolde(user.receipt_quota, user.language)),
+              phoneId);
             const { data: referrer } = await supabase.from('users').select('*').eq('phone_number', user.referred_by).single();
             if (referrer) {
               const newReferrerQuota = (referrer.receipt_quota || 0) + REFERRAL_BONUS_PARRAIN;
               await supabase.from('users').update({ receipt_quota: newReferrerQuota }).eq('phone_number', user.referred_by);
-              await envoyerTexte(user.referred_by,
-                `🎉 ${user.shop_name} a rejoint B-Ticket grâce à toi ! +${REFERRAL_BONUS_PARRAIN} reçus offerts, nouveau solde : ${newReferrerQuota}. On est ensemble 🤝`,
-                phoneId);
+              await envoyerNotificationFiable(user.referred_by, referrer, {
+                cleTexte: 'referral_bonus_parrain',
+                remplacements: [
+                  ['{boutique}', user.shop_name],
+                  ['{bonus}', REFERRAL_BONUS_PARRAIN],
+                  ['{total}', newReferrerQuota]
+                ],
+                nomModele: TEMPLATE_BONUS_PARRAINAGE,
+                parametresModele: [user.shop_name, REFERRAL_BONUS_PARRAIN, formaterSolde(newReferrerQuota, referrer.language === 'en' ? 'en' : 'fr')]
+              }, phoneId);
             }
           }
         }
       }
 
-      await envoyerTexte(
-        phone,
-        `Solde restant : *${user.receipt_quota} reçu${user.receipt_quota > 1 ? 's' : ''}*`,
-        phoneId
-      );
     } else {
-      await envoyerTexte(phone, "⚠️ Erreur lors de l'envoi de l'image du reçu sur WhatsApp.", phoneId);
+      await envoyerTexte(phone, t(user, 'receipt_send_fail'), phoneId);
     }
   } catch (error) {
     console.error("[ERREUR GENERATION RECU]:", error.response?.data || error.message);
-    await envoyerTexte(phone, "❌ Erreur lors de la création de l'image du reçu.", phoneId);
+    await envoyerTexte(phone, t(user, 'receipt_send_fail'), phoneId);
   }
 }
 
@@ -1599,29 +2346,29 @@ async function traiterMessageEntrant(phone, text, interactiveId, phoneId, imageI
   // MODULE ADMINISTRATEUR
   // ------------------------------------------
   if (phone === ADMIN_PHONE) {
-if (interactiveId && interactiveId.startsWith('approve_')) {
-  const targetPhone = interactiveId.replace('approve_', '');
-  const resultat = await approuverVendeur(targetPhone, QUOTA_DEFAUT_APPROBATION, phoneId);
-  if (!resultat) {
-    return await envoyerTexte(phone, `⚠️ ${targetPhone} déjà approuvé ou introuvable.`, phoneId);
+if (interactiveId && interactiveId.startsWith('unblock_')) {
+  const targetPhone = interactiveId.replace('unblock_', '');
+  const { data: maj } = await supabase.from('users').update({ is_approved: true }).eq('phone_number', targetPhone).select();
+  if (!maj || maj.length === 0) {
+    return await envoyerTexte(phone, `Aucun vendeur trouvé avec le numéro ${targetPhone}.`, phoneId);
   }
-  return await envoyerTexte(phone, `✅ ${targetPhone} validé avec ${resultat.welcomeQuota} reçus.`, phoneId);
+  return await envoyerTexte(phone, `Compte ${targetPhone} débloqué.`, phoneId);
 }
 
     if (interactiveId && interactiveId.startsWith('block_')) {
       const targetPhone = interactiveId.replace('block_', '');
       const { data: maj } = await supabase.from('users').update({ is_approved: false }).eq('phone_number', targetPhone).select();
       if (!maj || maj.length === 0) {
-        return await envoyerTexte(phone, "Aucun vendeur trouvé avec ce numéro.", phoneId);
+        return await envoyerTexte(phone, `Aucun vendeur trouvé avec le numéro ${targetPhone}.`, phoneId);
       }
-      return await envoyerTexte(phone, `🚫 Compte ${targetPhone} bloqué.`, phoneId);
+      return await envoyerTexte(phone, `Compte ${targetPhone} bloqué.`, phoneId);
     }
 
     if (interactiveId && interactiveId.startsWith('recharge_')) {
       const reqId = interactiveId.replace('recharge_', '');
       const { data: reqData } = await supabase.from('recharge_requests').select('*').eq('id', reqId).single();
       if (!reqData || reqData.status !== 'pending') {
-        return await envoyerTexte(phone, "⚠️ Demande introuvable ou déjà traitée.", phoneId);
+        return await envoyerTexte(phone, "Demande introuvable ou déjà traitée.", phoneId);
       }
       const creditsCalcules = Math.round(reqData.amount / TARIF_REF_FCFA);
 
@@ -1638,8 +2385,8 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
           type: 'interactive',
           interactive: {
             type: 'button',
-            body: { text: `💰 ${reqData.payer_name || 'Sans nom'} — ${reqData.amount.toLocaleString('fr-FR')} FCFA\nVendeur : ${reqData.phone_number}\n\n≈ *${creditsCalcules} reçus* (à ${TARIF_REF_FCFA} FCFA/reçu)` },
-            action: { buttons: [{ type: 'reply', reply: { id: 'confirm_recharge', title: `✅ Créditer ${creditsCalcules}` } }] }
+            body: { text: `*${reqData.payer_name || 'Sans nom'}* : ${reqData.amount.toLocaleString('fr-FR')} FCFA\nVendeur : ${reqData.phone_number}\n\nSoit environ *${creditsCalcules} reçus* (à ${TARIF_REF_FCFA} FCFA le reçu)` },
+            action: { buttons: [{ type: 'reply', reply: { id: 'confirm_recharge', title: `Créditer ${creditsCalcules}` } }] }
           }
         },
         { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
@@ -1649,9 +2396,9 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       const { data: adminConv } = await supabase.from('conversations').select('*').eq('phone_number', phone).single();
       if (adminConv && adminConv.step === 'CONFIRM_CREDITS_MENSUELS') {
         const { currentMonth, phones } = adminConv.data;
-        await executerCreditsMensuels(currentMonth, phones);
+        await executerCreditsMensuels(currentMonth, phones, phoneId);
         await supabase.from('conversations').delete().eq('phone_number', phone);
-        return await envoyerTexte(phone, `✅ ${phones.length} vendeur(s) crédités pour ${currentMonth}.`, phoneId);
+        return await envoyerTexte(phone, `${phones.length} vendeurs crédités pour ${currentMonth}.`, phoneId);
       }
     }
 
@@ -1659,14 +2406,19 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       const { data: adminConv } = await supabase.from('conversations').select('*').eq('phone_number', phone).single();
       if (adminConv && adminConv.step === 'CONFIRM_RECHARGE') {
         const { request_id, target_phone, credits } = adminConv.data;
-        await supabase.from('recharge_requests').update({ status: 'done' }).eq('id', request_id);
+        await supabase.from('recharge_requests').update({ status: 'done', validated_at: new Date().toISOString() }).eq('id', request_id);
         const { data: u } = await supabase.from('users').select('*').eq('phone_number', target_phone).single();
         const newQ = (u.receipt_quota || 0) + credits;
         await supabase.from('users').update({ receipt_quota: newQ }).eq('phone_number', target_phone);
         await supabase.from('conversations').delete().eq('phone_number', phone);
 
-        await envoyerTexte(target_phone, t(u, 'recharge_success').replace('{quota}', credits).replace('{total}', newQ), phoneId);
-        return await envoyerTexte(phone, `✅ Recharge confirmée. Nouveau solde : ${newQ}.`, phoneId);
+        await envoyerNotificationFiable(target_phone, u, {
+          cleTexte: 'recharge_success',
+          remplacements: [['{quota}', credits], ['{total}', newQ]],
+          nomModele: TEMPLATE_RECHARGE_CONFIRMEE,
+          parametresModele: [u.first_name || u.shop_name || '', credits, formaterSolde(newQ, u.language === 'en' ? 'en' : 'fr')]
+        }, phoneId);
+        return await envoyerTexte(phone, `Recharge confirmée. Nouveau solde : ${newQ}.`, phoneId);
       }
     }
     if (textUpper === 'ADMIN' || textUpper === 'DASHBOARD') {
@@ -1674,26 +2426,95 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       const { count: pendingUsers } = await supabase.from('users').select('*', { count: 'exact', head: true }).eq('is_approved', false);
       const { count: totalProducts } = await supabase.from('products').select('*', { count: 'exact', head: true });
 
-      const adminMsg = 
-        `📊 *TABLEAU DE BORD ADMIN B-TICKET*\n` +
-        `-----------------------------------\n` +
-        `*Commerçants inscrits :* ${totalUsers || 0}\n` +
-        `*En attente de validation :* ${pendingUsers || 0}\n` +
-        `*Articles au catalogue :* ${totalProducts || 0}\n\n` +
-        `*COMMANDES DISPONIBLES :*\n` +
-        `• *ATTENTE* : Voir les comptes non approuvés.\n` +
-        `• *CREDITS* : Distribuer les 15 reçus gratuits du mois.\n` + 
-        `• *VALIDER <numéro> <quota>* : Approuver un compte.\n` +
-        `• *RECHARGE <numéro> <quota>* : Ajouter des reçus.\n` +
-        `• *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : Suspendre / réactiver un compte.`;
+      const adminMsg =
+        `*Tableau de bord B-Ticket*\n\n` +
+        `Commerçants inscrits : *${totalUsers || 0}*\n` +
+        `Comptes bloqués : *${pendingUsers || 0}*\n` +
+        `Articles au catalogue : *${totalProducts || 0}*\n\n` +
+        `*Commandes*\n` +
+        `- *ATTENTE* : comptes bloqués et recharges à traiter\n` +
+        `- *CREDITS* : distribuer les 15 reçus gratuits du mois\n` +
+        `- *RECHARGE <numéro> <quota>* : ajouter des reçus\n` +
+        `- *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : suspendre ou réactiver\n` +
+        `- *RAPPORT* : rapport hebdomadaire`;
 
       return await envoyerTexte(phone, adminMsg, phoneId);
+    }
+
+    if (textUpper === 'RAPPORT') {
+      const depuis = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+      const { count: nouveauxInscrits } = await supabase
+        .from('users')
+        .select('*', { count: 'exact', head: true })
+        .gte('created_at', depuis);
+
+      const { data: ventesSemaine } = await supabase
+        .from('sales')
+        .select('user_id')
+        .gte('created_at', depuis);
+
+      const ventesParVendeur = {};
+      (ventesSemaine || []).forEach(v => {
+        ventesParVendeur[v.user_id] = (ventesParVendeur[v.user_id] || 0) + 1;
+      });
+      const vendeursActifs = Object.values(ventesParVendeur).filter(n => n >= 5).length;
+      const totalRecus = (ventesSemaine || []).length;
+
+      const { count: vendeursAZero } = await supabase
+        .from('users')
+        .select('*', { count: 'exact', head: true })
+        .eq('is_approved', true)
+        .eq('receipt_quota', 0);
+
+      const { data: rechargesSemaine } = await supabase
+        .from('recharge_payments')
+        .select('pack_credits, amount, phone_number')
+        .eq('status', 'completed')
+        .gte('credited_at', depuis);
+
+      const { data: rechargesManuellesSemaine } = await supabase
+        .from('recharge_requests')
+        .select('amount, phone_number')
+        .eq('status', 'done')
+        .gte('validated_at', depuis);
+
+      const parPack = {};
+      let montantTotal = 0;
+      const vendeursPayeurs = new Set();
+      (rechargesSemaine || []).forEach(r => {
+        montantTotal += Number(r.amount || 0);
+        parPack[r.pack_credits] = (parPack[r.pack_credits] || 0) + 1;
+        vendeursPayeurs.add(r.phone_number);
+      });
+      let montantManuel = 0;
+      (rechargesManuellesSemaine || []).forEach(r => {
+        montantManuel += Number(r.amount || 0);
+        vendeursPayeurs.add(r.phone_number);
+      });
+      const repartition = Object.keys(parPack)
+        .sort((a, b) => Number(a) - Number(b))
+        .map(pack => `- ${pack} reçus : ${parPack[pack]}`)
+        .join('\n');
+
+      const rapportMsg =
+        `RAPPORT HEBDOMADAIRE (7 derniers jours)\n\n` +
+        `1. Nouveaux inscrits : ${nouveauxInscrits || 0}\n` +
+        `2. Vendeurs actifs (5 reçus ou plus) : ${vendeursActifs}\n` +
+        `3. Reçus générés : ${totalRecus}\n` +
+        `4. Vendeurs à 0 reçu (solde actuel) : ${vendeursAZero || 0}\n` +
+        `5. Recharges pawaPay payées : ${(rechargesSemaine || []).length} pour ${montantTotal.toLocaleString('fr-FR')} FCFA` +
+        (repartition ? `\n${repartition}` : '') + `\n` +
+        `   Recharges manuelles validées : ${(rechargesManuellesSemaine || []).length} pour ${montantManuel.toLocaleString('fr-FR')} FCFA\n` +
+        `   Vendeurs distincts ayant payé : ${vendeursPayeurs.size}`;
+
+      return await envoyerTexte(phone, rapportMsg, phoneId);
     }
 
     if (textUpper === 'CREDITS') {
   const { currentMonth, count, phones } = await previsualiserCreditsMensuels();
   if (count === 0) {
-    return await envoyerTexte(phone, `✅ Tout le monde a déjà été crédité pour ${currentMonth}.`, phoneId);
+    return await envoyerTexte(phone, `Tout le monde a déjà été crédité pour ${currentMonth}.`, phoneId);
   }
   await supabase.from('conversations').upsert({
     phone_number: phone,
@@ -1707,8 +2528,8 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       type: 'interactive',
       interactive: {
         type: 'button',
-        body: { text: `📅 Crédit mensuel gratuit (${currentMonth})\n\n${count} vendeur(s) vont recevoir +15 reçus.` },
-        action: { buttons: [{ type: 'reply', reply: { id: 'confirm_credits_mensuels', title: `✅ Créditer les ${count}` } }] }
+        body: { text: `*Crédit mensuel gratuit* (${currentMonth})\n${count} vendeurs vont recevoir +15 reçus.` },
+        action: { buttons: [{ type: 'reply', reply: { id: 'confirm_credits_mensuels', title: `Créditer les ${count}` } }] }
       }
     },
     { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
@@ -1717,21 +2538,6 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
 
     if (textUpper === 'ATTENTE') {
       return await envoyerListeAttente(phone, phoneId);
-    }
-
-    if (textUpper.startsWith('VALIDER')) {
-      const parts = text.split(' ');
-      if (parts.length >= 3) {
-        const targetPhone = parts[1].replace(/[^0-9]/g, '');
-        const quota = parseInt(parts[2], 10);
-        if (!isNaN(quota)) {
-          const resultat = await approuverVendeur(targetPhone, quota, phoneId);
-          if (!resultat) {
-            return await envoyerTexte(phone, `⚠️ ${targetPhone} déjà approuvé ou introuvable.`, phoneId);
-          }
-          return await envoyerTexte(phone, `✅ Compte ${targetPhone} approuvé avec ${resultat.welcomeQuota} reçus.`, phoneId);
-        }
-      }
     }
 
     if (textUpper.startsWith('RECHARGE')) {
@@ -1746,8 +2552,9 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
             await supabase.from('users').update({ receipt_quota: newQ }).eq('phone_number', targetPhone);
             const rechargeText = t(u, 'recharge_success').replace('{quota}', addQuota).replace('{total}', newQ);
             await envoyerTexte(targetPhone, rechargeText, phoneId);
-            return await envoyerTexte(phone, `✅ Recharge effectuée pour ${targetPhone}. Nouveau total : ${newQ}`, phoneId);
+            return await envoyerTexte(phone, `Recharge effectuée pour ${targetPhone} : +${addQuota}. Nouveau total : ${newQ}.`, phoneId);
           }
+          return await envoyerTexte(phone, `Aucun vendeur trouvé avec le numéro ${targetPhone}.`, phoneId);
         }
       }
     }
@@ -1758,21 +2565,22 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
         const targetPhone = parts[1].replace(/[^0-9]/g, '');
         const { data: maj } = await supabase.from('users').update({ is_approved: false }).eq('phone_number', targetPhone).select();
         if (!maj || maj.length === 0) {
-          return await envoyerTexte(phone, "Aucun vendeur trouvé avec ce numéro.", phoneId);
+          return await envoyerTexte(phone, `Aucun vendeur trouvé avec le numéro ${targetPhone}.`, phoneId);
         }
-        return await envoyerTexte(phone, `🚫 Compte ${targetPhone} bloqué.`, phoneId);
+        return await envoyerTexte(phone, `Compte ${targetPhone} bloqué.`, phoneId);
       }
     }
 
-    if (textUpper.startsWith('DEBLOQUER')) {
+    if (textUpper.startsWith('DEBLOQUER') || textUpper.startsWith('VALIDER')) {
+      // VALIDER est un alias de DEBLOQUER (le quota éventuellement passé en 2e argument est ignoré).
       const parts = text.split(' ');
       if (parts.length >= 2) {
         const targetPhone = parts[1].replace(/[^0-9]/g, '');
         const { data: maj } = await supabase.from('users').update({ is_approved: true }).eq('phone_number', targetPhone).select();
         if (!maj || maj.length === 0) {
-          return await envoyerTexte(phone, "Aucun vendeur trouvé avec ce numéro.", phoneId);
+          return await envoyerTexte(phone, `Aucun vendeur trouvé avec le numéro ${targetPhone}.`, phoneId);
         }
-        return await envoyerTexte(phone, `✅ Compte ${targetPhone} débloqué.`, phoneId);
+        return await envoyerTexte(phone, `Compte ${targetPhone} débloqué.`, phoneId);
       }
     }
   }
@@ -1786,7 +2594,7 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
   // bloc conv.step ou le Mode Express : un compte bloqué ne doit jamais atteindre une autre logique,
   // quel que soit son état de conversation.
   if (user && !user.is_approved) {
-    return await envoyerTexte(phone, MESSAGE_COMPTE_SUSPENDU, phoneId);
+    return await envoyerTexte(phone, messageCompteSuspendu(user), phoneId);
   }
 
   // --- Détection du lien de parrainage, AVANT toute autre logique ---
@@ -1794,18 +2602,18 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
   if (parrainMatch) {
     if (user) {
       return await envoyerTexte(phone,
-        "Tu es déjà inscrit sur B-Ticket — ce lien est réservé aux nouveaux commerçants. Envoie *MENU* pour voir tes options.",
+        t(user, 'referral_already_registered'),
         phoneId);
     }
     if (parrainMatch[1] === phone) {
-      return await envoyerTexte(phone, "Tu ne peux pas utiliser ton propre lien de parrainage 😉", phoneId);
+      return await envoyerTexte(phone, "Tu ne peux pas utiliser ton propre lien de parrainage 😉\n_You can't use your own referral link._", phoneId);
     }
     await supabase.from('conversations').upsert({
       phone_number: phone,
       step: 'ONBOARDING_FIRST_NAME',
       data: { referred_by: parrainMatch[1] }
     });
-    return await envoyerTexte(phone, "Bienvenue sur *B-Ticket* ! 🧾\n\nC'est quoi ton prénom ?", phoneId);
+    return await envoyerTexte(phone, MESSAGE_BIENVENUE_PRENOM, phoneId);
   }
 
   // ⬇️ NOUVEAU : réception d'une image pendant AWAITING_LOGO — à placer juste après le chargement de conv
@@ -1821,12 +2629,12 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
 
       if (logoUrl) {
         await supabase.from('users').update({ logo_url: logoUrl }).eq('phone_number', phone);
-        return await envoyerTexte(phone, "✅ Logo enregistré ! Il apparaîtra sur tes prochains reçus.", phoneId);
+        return await envoyerTexte(phone, t(user, 'logo_saved'), phoneId);
       }
-      return await envoyerTexte(phone, "❌ Erreur lors de l'enregistrement, réessaie.", phoneId);
+      return await envoyerTexte(phone, t(user, 'logo_save_error'), phoneId);
     } catch (err) {
       console.error("Erreur traitement logo:", err.response?.data || err.message);
-      return await envoyerTexte(phone, "❌ Erreur lors du téléchargement, réessaie.", phoneId);
+      return await envoyerTexte(phone, t(user, 'logo_fetch_error'), phoneId);
     }
   }
   // ⬆️ FIN NOUVEAU
@@ -1834,19 +2642,33 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
   if (!user) {
     if (!conv) {
       await supabase.from('conversations').upsert({ phone_number: phone, step: 'ONBOARDING_FIRST_NAME' });
-      return await envoyerTexte(phone, "Bienvenue sur *B-Ticket* ! 🧾\n\nC'est quoi ton prénom ?", phoneId);
+      return await envoyerTexte(phone, MESSAGE_BIENVENUE_PRENOM, phoneId);
+    }
+
+    // Reconnaissance de la langue aux étapes prénom/boutique uniquement — jamais "lang" seul (peut être un
+    // prénom), jamais MENU/AIDE/etc. (pour ne pas empêcher un prénom ou un nom de boutique qui leur ressemble).
+    if (text && ['language', 'langue', '/lang'].includes(text.toLowerCase().trim()) &&
+        (conv.step === 'ONBOARDING_FIRST_NAME' || conv.step === 'ONBOARDING_SHOP_NAME')) {
+      const newLang = (conv.data && conv.data.language) === 'en' ? 'fr' : 'en';
+      const newData = { ...conv.data, language: newLang };
+      await supabase.from('conversations').update({ data: newData }).eq('phone_number', phone);
+      if (conv.step === 'ONBOARDING_FIRST_NAME') {
+        return await envoyerTexte(phone, t({ language: newLang }, 'onboarding_first_name_question'), phoneId);
+      }
+      return await envoyerTexte(phone, t({ language: newLang }, 'onboarding_shop_name_question').replace('{prenom}', newData.first_name || ''), phoneId);
     }
 
     if (conv.step === 'ONBOARDING_FIRST_NAME') {
+      const lang = (conv.data && conv.data.language) || 'fr';
       await supabase.from('conversations').update({
         step: 'ONBOARDING_SHOP_NAME',
         data: { ...conv.data, first_name: text.trim() }
       }).eq('phone_number', phone);
-      return await envoyerTexte(phone, `Enchanté ${text.trim()} ! 👋\n\nC'est quoi le nom de ta boutique ?`, phoneId);
+      return await envoyerTexte(phone, t({ language: lang }, 'onboarding_shop_name_question').replace('{prenom}', text.trim()), phoneId);
     }
 
     if (conv.step === 'ONBOARDING_SHOP_NAME') {
-      await finaliserInscriptionVendeur(phone, conv.data.first_name, text.trim(), conv.data.referred_by, phoneId);
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, text.trim(), conv.data.referred_by, phoneId, conv.data.language);
       return;
     }
 
@@ -1854,18 +2676,18 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
     // ONBOARDING_LOGO) : prénom et boutique étaient déjà connus à ce stade, on finalise directement
     // au lieu de perdre cette saisie en relançant depuis zéro.
     if ((conv.step === 'ONBOARDING_CATALOG' || conv.step === 'ONBOARDING_LOGO') && conv.data && conv.data.first_name && conv.data.shop_name) {
-      await finaliserInscriptionVendeur(phone, conv.data.first_name, conv.data.shop_name, conv.data.referred_by, phoneId);
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, conv.data.shop_name, conv.data.referred_by, phoneId, conv.data.language);
       return;
     }
 
     // Cas de repli : conv existe mais avec un step inconnu (ou données incomplètes) — on relance proprement
     await supabase.from('conversations').delete().eq('phone_number', phone);
-    return await envoyerTexte(phone, "Bienvenue sur *B-Ticket* ! 🧾\n\nC'est quoi ton prénom ?", phoneId);
+    return await envoyerTexte(phone, MESSAGE_BIENVENUE_PRENOM, phoneId);
   }
 
   if (text && text.toLowerCase().trim() === 'logo') {
     await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_LOGO' });
-    return await envoyerTexte(phone, "📷 Envoie une photo de ton logo (idéalement carrée).", phoneId);
+    return await envoyerTexte(phone, t(user, 'logo_request'), phoneId);
   }
 
   // ------------------------------------------
@@ -1880,9 +2702,96 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
       }
     }
 
+    if (interactiveId === 'btn_edit_sale') {
+      if (conv && conv.step === 'CONFIRM_SALE') {
+        return await ouvrirEditionVente(phone, user, conv.data.items, conv.data.client_name, phoneId);
+      }
+    }
+
+    if (interactiveId === 'edit_client') {
+      if (conv && conv.step === 'EDIT_SALE_MENU') {
+        await supabase.from('conversations').update({
+          step: 'EDIT_SALE_CLIENT_NAME',
+          data: { items: conv.data.items, client_name: conv.data.client_name }
+        }).eq('phone_number', phone);
+        return await envoyerTexte(phone, t(user, 'edit_client_name_prompt'), phoneId);
+      }
+    }
+
+    if (interactiveId.startsWith('edit_item_')) {
+      const suffixe = interactiveId.replace('edit_item_', '');
+      if (conv && conv.step === 'EDIT_SALE_MENU' && conv.data && Array.isArray(conv.data.items) && /^\d+$/.test(suffixe)) {
+        const index = parseInt(suffixe, 10);
+        const item = conv.data.items[index];
+        if (item) {
+          await supabase.from('conversations').update({
+            step: 'EDIT_SALE_ITEM_ACTION',
+            data: { items: conv.data.items, client_name: conv.data.client_name, edit_item_index: index }
+          }).eq('phone_number', phone);
+          return await envoyerActionsArticleEdition(phone, user, item, phoneId);
+        }
+      }
+      // suite des actions sur un article précis (Qté/prix, Retirer, Retour), traitée plus bas
+    }
+
+    if (interactiveId === 'edit_add_item') {
+      if (conv && conv.step === 'EDIT_SALE_MENU') {
+        const convPourCatalogue = {
+          data: { items: conv.data.items, cible: { mode: 'append_to_summary' }, client_name: conv.data.client_name }
+        };
+        return await ouvrirCatalogueVendeur(phone, user, convPourCatalogue, phoneId);
+      }
+    }
+
+    if (interactiveId.startsWith('edit_page_')) {
+      if (conv && conv.step === 'EDIT_SALE_MENU' && conv.data && Array.isArray(conv.data.items)) {
+        const page = parseInt(interactiveId.replace('edit_page_', ''), 10) || 0;
+        return await ouvrirEditionVente(phone, user, conv.data.items, conv.data.client_name, phoneId, page);
+      }
+    }
+
+    if (interactiveId === 'edit_item_qtyprice') {
+      if (conv && conv.step === 'EDIT_SALE_ITEM_ACTION' && conv.data && typeof conv.data.edit_item_index === 'number') {
+        const item = conv.data.items[conv.data.edit_item_index];
+        if (item) {
+          const prixUnitaire = Math.round(Number(item.total_price || 0) / Math.max(1, Number(item.qty || 1)));
+          const prodRef = { id: item.product_id || null, name: item.name, price: prixUnitaire };
+          await supabase.from('conversations').update({
+            step: 'NEGOTIATE_PRICE',
+            data: {
+              items: conv.data.items,
+              current_product: prodRef,
+              cible: { mode: 'replace', index: conv.data.edit_item_index },
+              client_name: conv.data.client_name
+            }
+          }).eq('phone_number', phone);
+          return await envoyerDemandeQuantitePrix(phone, user, prodRef, phoneId);
+        }
+      }
+    }
+
+    if (interactiveId === 'edit_item_remove') {
+      if (conv && conv.step === 'EDIT_SALE_ITEM_ACTION' && conv.data && typeof conv.data.edit_item_index === 'number') {
+        const items = (conv.data.items || []).slice();
+        items.splice(conv.data.edit_item_index, 1);
+        if (items.length === 0) {
+          await supabase.from('conversations').delete().eq('phone_number', phone);
+          await envoyerTexte(phone, t(user, 'edit_item_removed_last'), phoneId);
+          return await envoyerMenuPrincipal(phone, user, phoneId);
+        }
+        return await afficherRecuEbauche(phone, user, items, conv.data.client_name, phoneId);
+      }
+    }
+
+    if (interactiveId === 'edit_item_back') {
+      if (conv && conv.step === 'EDIT_SALE_ITEM_ACTION' && conv.data) {
+        return await ouvrirEditionVente(phone, user, conv.data.items, conv.data.client_name, phoneId);
+      }
+    }
+
     if (interactiveId === 'btn_cancel_sale') {
       await supabase.from('conversations').delete().eq('phone_number', phone);
-      return await envoyerTexte(phone, "❌ Vente annulée.", phoneId);
+      return await envoyerTexte(phone, t(user, 'sale_cancelled'), phoneId);
     }
     if (interactiveId === 'btn_menu_catalog'){
       return await ouvrirCatalogueVendeur(phone, user, conv, phoneId);
@@ -1902,13 +2811,16 @@ if (interactiveId && interactiveId.startsWith('approve_')) {
     }
     if (interactiveId === 'catalog_add') {
       await supabase.from('conversations').upsert({ phone_number: phone, step: 'ADD_PRODUCTS_BULK' });
-      return await envoyerTexte(phone,
-        "Envoie tes articles à ajouter, un par ligne, au format *Nom, Prix* :\n\n_Exemple :_\nRobe, 5000\nChaussures, 8000",
-        phoneId);
+      return await envoyerTexte(phone, t(user, 'catalog_add_prompt'), phoneId);
     }
 
     if (interactiveId === 'btn_add_more') {
       return await ouvrirCatalogueVendeur(phone, user, conv, phoneId);
+    }
+
+    if (interactiveId.startsWith('catalog_page_')) {
+      const page = parseInt(interactiveId.replace('catalog_page_', ''), 10) || 0;
+      return await ouvrirCatalogueVendeur(phone, user, conv, phoneId, page);
     }
 
     if (interactiveId === 'btn_finish_cart') {
@@ -1927,14 +2839,81 @@ if (interactiveId.startsWith('prod_')) {
     await supabase.from('conversations').upsert({
       phone_number: phone,
       step: 'NEGOTIATE_PRICE',
-      data: { items: existingItems, current_product: prod }
+      data: {
+        items: existingItems,
+        current_product: prod,
+        cible: conv && conv.data && conv.data.cible,
+        client_name: conv && conv.data && conv.data.client_name
+      }
     });
-    return await envoyerTexte(
-      phone,
-      `📦 *${prod.name}*\n💰 Prix catalogue : *${prod.price.toLocaleString('fr-FR')} FCFA*\n\n` +
-      `Quantité et prix convenu ?\n_Exemple :_ 2, 4500\n\nOu juste la quantité si le prix catalogue s'applique.`,
-      phoneId
-    );
+    return await envoyerDemandeQuantitePrix(phone, user, prod, phoneId);
+  }
+}
+
+if (interactiveId === 'ambig_qty' || interactiveId === 'ambig_price') {
+  if (conv && conv.step === 'NEGOTIATE_PRICE_AMBIGUOUS' && conv.data && conv.data.current_product && conv.data.ambiguous_number) {
+    const prod = conv.data.current_product;
+    const nombre = conv.data.ambiguous_number;
+    const qty = interactiveId === 'ambig_qty' ? nombre : 1;
+    const finalPrice = interactiveId === 'ambig_qty' ? prod.price * nombre : nombre;
+    return await finaliserAjoutArticle(phone, user, conv, prod, qty, finalPrice, phoneId);
+  }
+}
+
+if (interactiveId === 'confirm_large_item_yes' || interactiveId === 'confirm_large_item_edit') {
+  if (conv && conv.step === 'CONFIRM_LARGE_ITEM' && conv.data && Array.isArray(conv.data.pending_items)) {
+    const origin = conv.data.pending_origin;
+    const confirme = interactiveId === 'confirm_large_item_yes';
+
+    // Mode Express (une ou plusieurs lignes "Nom, Quantité, Prix" saisies d'un coup)
+    if (origin === 'mode_express') {
+      if (!confirme) {
+        await supabase.from('conversations').delete().eq('phone_number', phone);
+        return await envoyerTexte(phone, t(user, 'confirm_large_retry_generic'), phoneId);
+      }
+      if (!user.receipt_quota || user.receipt_quota <= 0) {
+        await supabase.from('conversations').delete().eq('phone_number', phone);
+        return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
+      }
+      await autoSaveProducts(user.phone_number, conv.data.pending_items);
+      await supabase.from('conversations').delete().eq('phone_number', phone);
+      return await afficherRecuEbauche(phone, user, conv.data.pending_items, conv.data.pending_client_name, phoneId);
+    }
+
+    // Sélection groupée depuis le catalogue (plusieurs articles tapés par leur nom)
+    if (origin === 'bulk_select') {
+      if (!confirme) {
+        await supabase.from('conversations').update({
+          step: 'CATALOG_BULK_SELECT',
+          data: { items: conv.data.pending_existing_items, cible: conv.data.cible, client_name: conv.data.client_name }
+        }).eq('phone_number', phone);
+        return await envoyerTexte(phone, t(user, 'confirm_large_retry_generic'), phoneId);
+      }
+      const items = conv.data.pending_full_items;
+      if (conv.data.pending_invalid_lines && conv.data.pending_invalid_lines.length > 0) {
+        await envoyerTexte(phone, t(user, 'catalog_select_partial').replace('{lignes}', conv.data.pending_invalid_lines.join(', ')), phoneId);
+      }
+      if (conv.data.cible && conv.data.cible.mode === 'append_to_summary') {
+        return await afficherRecuEbauche(phone, user, items, conv.data.client_name, phoneId);
+      }
+      const panierExistant = (conv.data.pending_existing_items || []).length > 0;
+      if (!panierExistant && (!user.receipt_quota || user.receipt_quota <= 0)) {
+        return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
+      }
+      await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
+      return await envoyerBoutonsCart(phone, user, items, phoneId);
+    }
+
+    // Article unique choisi dans le catalogue (comportement historique)
+    if (confirme) {
+      return await resoudreArticle(phone, user, conv, conv.data.pending_items[0], phoneId);
+    }
+    const prod = conv.data.current_product;
+    await supabase.from('conversations').update({
+      step: 'NEGOTIATE_PRICE',
+      data: { items: conv.data.items || [], current_product: prod, cible: conv.data.cible, client_name: conv.data.client_name }
+    }).eq('phone_number', phone);
+    return await envoyerDemandeQuantitePrix(phone, user, prod, phoneId);
   }
 }
 
@@ -1942,7 +2921,7 @@ if (interactiveId.startsWith('pawapay_pack_') && PAWAPAY_ENABLED) {
   const credits = parseInt(interactiveId.replace('pawapay_pack_', ''), 10);
   const pack = PAWAPAY_PACKS.find(p => p.credits === credits);
   if (pack) {
-    await demanderNumeroPayeurPawaPay(phone, phoneId, pack);
+    await demanderNumeroPayeurPawaPay(phone, phoneId, user, pack);
     return;
   }
 }
@@ -1957,7 +2936,7 @@ if ((interactiveId === 'pawapay_payer_self' || interactiveId === 'pawapay_payer_
         data: { pack, attempts: 0 }
       }).eq('phone_number', phone);
       return await envoyerTexte(phone,
-        "Écris le numéro qui va payer :\n_Exemple :_ 6XX XX XX XX",
+        t(user, 'pawapay_ask_number'),
         phoneId);
     }
 
@@ -1968,11 +2947,11 @@ if ((interactiveId === 'pawapay_payer_self' || interactiveId === 'pawapay_payer_
         data: { pack, attempts: 0 }
       }).eq('phone_number', phone);
       return await envoyerTexte(phone,
-        "Ton numéro enregistré n'est pas valide pour le paiement. Écris le numéro qui va payer :\n_Exemple :_ 6XX XX XX XX",
+        t(user, 'pawapay_own_number_invalid'),
         phoneId);
     }
 
-    return await demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone);
+    return await demarrerChoixReseauPawaPay(phone, phoneId, user, pack, payerPhone);
   }
 }
 
@@ -2001,16 +2980,20 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
   // --------------------------------------
   // COMMANDE POUR CHANGER DE LANGUE
   // ---------------------------------------
-  if (text && (text.toLowerCase() === '/lang' || text.toLowerCase() === 'langue')) {
+  if (text && ['/lang', 'langue', 'language', 'lang'].includes(text.toLowerCase().trim())) {
     const newLang = user.language === 'en' ? 'fr' : 'en';
     await supabase.from('users').update({ language: newLang }).eq('phone_number', user.phone_number);
     user.language = newLang;
     return await envoyerTexte(phone, t(user, 'lang_changed'), phoneId);
   }
 
-  if (text && ['vente', 'menu', 'catalogue', 'catalog', 'aide', 'help'].includes(text.toLowerCase().trim())) {
+  if (text && ['vente', 'menu', 'catalogue', 'catalog'].includes(text.toLowerCase().trim())) {
     await supabase.from('conversations').delete().eq('phone_number', phone);
     return await envoyerMenuPrincipal(phone, user, phoneId);
+}
+  if (text && ['aide', 'help'].includes(text.toLowerCase().trim())) {
+    await supabase.from('conversations').delete().eq('phone_number', phone);
+    return await envoyerAide(phone, user, phoneId);
 }
   // ⬇️ ENCORE NOUVEAU : déclencheur de demande de recharge
   if (text && text.toLowerCase().trim() === 'recharge') {
@@ -2024,16 +3007,16 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
             type: 'interactive',
             interactive: {
               type: 'list',
-              header: { type: 'text', text: 'RECHARGE B-TICKET' },
-              body: { text: 'Choisis ton pack de reçus :' },
+              header: { type: 'text', text: t(user, 'pawapay_list_header') },
+              body: { text: t(user, 'pawapay_list_body') },
               action: {
-                button: 'Voir les packs',
+                button: t(user, 'pawapay_list_button'),
                 sections: [{
                   title: 'Packs disponibles',
                   rows: PAWAPAY_PACKS.map(p => ({
                     id: `pawapay_pack_${p.credits}`,
-                    title: `${p.credits} reçus`,
-                    description: `${p.amount.toLocaleString('fr-FR')} FCFA`
+                    title: t(user, 'pawapay_pack_row_title').replace('{n}', p.credits),
+                    description: t(user, 'pawapay_pack_row_desc').replace('{amount}', p.amount.toLocaleString('fr-FR')).replace('{x}', Math.round(p.amount / p.credits))
                   }))
                 }]
               }
@@ -2049,16 +3032,12 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
 
     if (!ORANGE_MERCHANT_CODE) {
       await supabase.from('conversations').delete().eq('phone_number', phone);
-      await envoyerTexte(phone, "La recharge est momentanément indisponible. Réessaie un peu plus tard.", phoneId);
+      await envoyerTexte(phone, t(user, 'manual_topup_unavailable') + (SUPPORT_CONTACT ? t(user, 'manual_topup_unavailable_contact').replace('{contact}', SUPPORT_CONTACT) : '.'), phoneId);
       return;
     }
 
     await envoyerTexte(phone,
-      `💳 *Recharger ton compte*\n\n` +
-      `1️⃣ Paie au code marchand Orange Money : *${ORANGE_MERCHANT_CODE}*\n` +
-      `2️⃣ Réponds avec : *Nom du payeur, Montant*\n` +
-      `_Exemple :_ Jean Mballa, 5000\n\n` +
-      `Ta demande sera traitée rapidement.`,
+      t(user, 'manual_topup_instructions').replace('{code}', ORANGE_MERCHANT_CODE),
       phoneId
     );
     await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_RECHARGE_PROOF' });
@@ -2066,55 +3045,41 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
   }
   // ⬆️ FIN NOUVEAU
 
-  if (text && text.toLowerCase().trim() === 'parrainage') {
+  if (text && ['parrainage', 'referral'].includes(text.toLowerCase().trim())) {
     const { count: filleuls } = await supabase.from('users').select('*', { count: 'exact', head: true }).eq('referred_by', user.phone_number).eq('is_approved', true);
     const lien = `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${user.phone_number}`;
 
     await envoyerTexte(phone,
-      `🤝 *Ton parrainage*\n\n👥 Déjà parrainés : *${filleuls || 0}*\n🎁 +${REFERRAL_BONUS_PARRAIN} reçus dès le premier reçu généré par ton filleul\n\n👇 Transfère le message suivant :`,
+      t(user, 'referral_intro')
+        .replace('{n}', filleuls || 0)
+        .replace('{bonusParrain}', REFERRAL_BONUS_PARRAIN)
+        .replace('{bonusFilleul}', REFERRAL_BONUS_FILLEUL),
       phoneId);
 
     return await envoyerTexte(phone,
-      `🧾 J'utilise *B-Ticket* pour mes reçus, directement sur WhatsApp. Essaie, tu démarres avec des reçus offerts 👇\n\n${lien}`,
+      t(user, 'referral_shareable').replace('{lien}', lien),
       phoneId);
   }
    // ⬇️ NOUVEAU : réception de la quantité / prix négocié
   if (conv && conv.step === 'NEGOTIATE_PRICE' && text) {
     const prod = conv.data.current_product;
-    let qty, finalPrice;
+    return await traiterSaisieQuantitePrix(phone, user, conv, prod, text, phoneId);
+  }
 
-    if (text.includes(',')) {
-      const parts = text.split(',');
-      qty = parseNombre(parts[0]) || 1;
-      finalPrice = parseNombre(parts[1]);
-    } else {
-      qty = parseNombre(text) || 1;
-      finalPrice = prod.price * qty;
-    }
-
-    if (!finalPrice || finalPrice <= 0) {
-      return await envoyerTexte(phone, "Montant invalide. Exemple : `2, 4500` ou juste `2`.\n\n💡 Tape AIDE si tu es perdu.", phoneId);
-    }
-
-    const panierExistant = conv.data.items && conv.data.items.length > 0;
-    if (!panierExistant && (!user.receipt_quota || user.receipt_quota <= 0)) {
-      return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
-    }
-
-    const items = [...(conv.data.items || []), { name: prod.name, qty, total_price: finalPrice }];
-    await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
-    return await envoyerBoutonsCart(phone, items, phoneId);
+  // Nouveau nom de client saisi depuis "Modifier la vente"
+  if (conv && conv.step === 'EDIT_SALE_CLIENT_NAME' && text) {
+    return await afficherRecuEbauche(phone, user, conv.data.items, text.trim(), phoneId);
   }
     // ------------------------------------------
-  // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER sort de l'étape, sinon on attend une photo
+  // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER/SKIP sort de l'étape, sinon on attend une photo
   // ------------------------------------------
   if (conv && conv.step === 'AWAITING_LOGO' && text) {
-    if (text.trim().toLowerCase() === 'passer') {
+    if (['passer', 'skip'].includes(text.trim().toLowerCase())) {
       await supabase.from('conversations').delete().eq('phone_number', phone);
-      await envoyerTexte(phone, "D'accord, tu pourras ajouter ton logo plus tard avec LOGO.", phoneId);
+      await envoyerTexte(phone, t(user, 'logo_skip_confirm'), phoneId);
       return await envoyerMenuPrincipal(phone, user, phoneId);
     }
-    return await envoyerTexte(phone, "Envoie une photo, ou écris PASSER.", phoneId);
+    return await envoyerTexte(phone, t(user, 'logo_awaiting_prompt_error'), phoneId);
   }
 
     // ------------------------------------------
@@ -2132,12 +3097,12 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     const amount = parseNombre(amountRaw);
 
     if (!amount || amount <= 0) {
-      return await envoyerTexte(phone, "Format non reconnu. Envoie : *Nom du compte, Montant* (ex: Jean Mballa, 5000)\n\n💡 Tape AIDE si tu es perdu.", phoneId);
+      return await envoyerTexte(phone, t(user, 'manual_topup_format_error'), phoneId);
     }
 
     await supabase.from('conversations').delete().eq('phone_number', phone);
     await supabase.from('recharge_requests').insert({ phone_number: phone, payer_name: payerName, amount });
-    return await envoyerTexte(phone, "✅ *Demande transmise.*\n\nTu recevras une confirmation dès que le paiement est vérifié.", phoneId);
+    return await envoyerTexte(phone, t(user, 'manual_topup_sent'), phoneId);
   }
   
   // 4. Ajout d'articles en masse au catalogue
@@ -2156,14 +3121,16 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     }
 
     if (items.length === 0) {
-      return await envoyerTexte(phone, "Aucun article reconnu. Format attendu : *Nom, Prix*, un par ligne.\n\n💡 Tape AIDE si tu es perdu.", phoneId);
+      return await envoyerTexte(phone, t(user, 'catalog_bulk_fail'), phoneId);
     }
 
     await supabase.from('products').insert(items);
     await supabase.from('conversations').delete().eq('phone_number', phone);
 
-    let msg = `✅ *${items.length} article(s) ajouté(s)* à ton catalogue.`;
-    if (invalidLines.length > 0) msg += `\n⚠️ ${invalidLines.length} ligne(s) ignorée(s).`;
+    let msg = items.length === 1
+      ? t(user, 'catalog_bulk_success_one')
+      : t(user, 'catalog_bulk_success_many').replace('{n}', items.length);
+    if (invalidLines.length > 0) msg += '\n' + t(user, 'catalog_bulk_skipped').replace('{n}', invalidLines.length);
     return await envoyerTexte(phone, msg, phoneId);
   }
 
@@ -2174,10 +3141,37 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
 
     if (items.length === existingItems.length) {
       const { data: sesArticles } = await supabase.from('products').select('name').eq('user_phone', phone).limit(2);
-      const exemple = (sesArticles || []).map(a => a.name).join(', ') || 'Robe';
+      const exemple = (sesArticles || []).map(a => a.name).join(', ') || t(user, 'catalog_fallback_example');
       return await envoyerTexte(phone,
-        `Aucun article reconnu. Écris le nom exactement comme dans ton catalogue.\n\n_Exemple avec tes articles :_\n${exemple}${sesArticles && sesArticles[0] ? ', 2' : ''}\n\n💡 Tape AIDE si tu es perdu.`,
+        t(user, 'catalog_select_fail').replace('{exemple}', exemple),
         phoneId);
+    }
+
+    // Contrôle commun (total > 10 000 000 FCFA ou quantité >= 999), uniquement sur les articles nouvellement
+    // ajoutés (ne re-questionne jamais ceux déjà présents dans le panier) ; pas d'ambiguïté quantité/prix ici,
+    // le nom et la quantité sont toujours saisis explicitement.
+    const nouveaux = items.slice(existingItems.length);
+    if (nouveaux.some(it => depasseSeuilControle(it.qty, it.total_price))) {
+      await supabase.from('conversations').update({
+        step: 'CONFIRM_LARGE_ITEM',
+        data: {
+          pending_origin: 'bulk_select',
+          pending_items: nouveaux,
+          pending_full_items: items,
+          pending_existing_items: existingItems,
+          pending_invalid_lines: invalidLines,
+          cible: conv.data.cible,
+          client_name: conv.data.client_name
+        }
+      }).eq('phone_number', phone);
+      return await envoyerConfirmationGrandeSaisie(phone, user, nouveaux, phoneId);
+    }
+
+    if (conv.data && conv.data.cible && conv.data.cible.mode === 'append_to_summary') {
+      if (invalidLines.length > 0) {
+        await envoyerTexte(phone, t(user, 'catalog_select_partial').replace('{lignes}', invalidLines.join(', ')), phoneId);
+      }
+      return await afficherRecuEbauche(phone, user, items, conv.data.client_name, phoneId);
     }
 
     const panierExistant = existingItems.length > 0;
@@ -2188,9 +3182,9 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     await supabase.from('conversations').update({ step: 'CART_ACTIVE', data: { items } }).eq('phone_number', phone);
 
     if (invalidLines.length > 0) {
-      await envoyerTexte(phone, `⚠️ Non reconnu : ${invalidLines.join(' / ')}`, phoneId);
+      await envoyerTexte(phone, t(user, 'catalog_select_partial').replace('{lignes}', invalidLines.join(', ')), phoneId);
     }
-    return await envoyerBoutonsCart(phone, items, phoneId);
+    return await envoyerBoutonsCart(phone, user, items, phoneId);
   }
 
   // Numéro payeur pawaPay saisi librement par le vendeur
@@ -2203,7 +3197,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
 
     const payerPhone = normaliserNumeroPaiementPawaPay(text);
     if (payerPhone) {
-      return await demarrerChoixReseauPawaPay(phone, phoneId, pack, payerPhone);
+      return await demarrerChoixReseauPawaPay(phone, phoneId, user, pack, payerPhone);
     }
 
     const attempts = ((conv.data && conv.data.attempts) || 0) + 1;
@@ -2217,8 +3211,8 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
             type: 'interactive',
             interactive: {
               type: 'button',
-              body: { text: 'Trop de numéros invalides.' },
-              action: { buttons: [{ type: 'reply', reply: { id: 'pawapay_cancel', title: 'Annuler' } }] }
+              body: { text: t(user, 'pawapay_too_many_attempts') },
+              action: { buttons: [{ type: 'reply', reply: { id: 'pawapay_cancel', title: t(user, 'btn_cancel') } }] }
             }
           },
           { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
@@ -2234,14 +3228,14 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
       data: { pack, attempts }
     }).eq('phone_number', phone);
     return await envoyerTexte(phone,
-      "Ce numéro n'est pas valide. Écris-le comme ceci : 6XX XX XX XX",
+      t(user, 'pawapay_number_invalid_retry'),
       phoneId);
   }
 
   // Panier catalogue en cours (CART_ACTIVE) : ne jamais basculer en Mode Express ni effacer la conversation
   if (conv && conv.step === 'CART_ACTIVE' && text && text.includes(',')) {
-    await envoyerTexte(phone, "Tu as une vente en cours. Termine-la ou annule-la avec les boutons.", phoneId);
-    return await envoyerBoutonsCart(phone, conv.data.items, phoneId);
+    await envoyerTexte(phone, t(user, 'cart_guard'), phoneId);
+    return await envoyerBoutonsCart(phone, user, conv.data.items, phoneId);
   }
 
   // ------------------------------------------
@@ -2275,6 +3269,17 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     }
 
     if (items.length > 0) {
+      // Contrôle commun (total > 10 000 000 FCFA ou quantité >= 999) : pas d'ambiguïté quantité/prix ici,
+      // le format "Nom, Quantité, Prix" du Mode Express est toujours explicite.
+      if (items.some(it => depasseSeuilControle(it.qty, it.total_price))) {
+        await supabase.from('conversations').upsert({
+          phone_number: phone,
+          step: 'CONFIRM_LARGE_ITEM',
+          data: { pending_origin: 'mode_express', pending_items: items, pending_client_name: clientName }
+        });
+        return await envoyerConfirmationGrandeSaisie(phone, user, items, phoneId);
+      }
+
       if (user.receipt_quota <= 0) {
         return await envoyerTexte(phone, t(user, 'quota_warning'), phoneId);
       }
@@ -2284,14 +3289,13 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
       const { data: sesArticles } = await supabase.from('products').select('name').eq('user_phone', phone).limit(2);
       const exemple = (sesArticles || []).map(a => a.name).join(', ');
       return await envoyerTexte(phone,
-        `Format non reconnu. Écris : Article, Quantité, Prix\n\n_Exemple${exemple ? ' avec tes articles' : ''} :_\n${exemple || 'Robe'}, 2, 10000\n\n💡 Tape *AIDE* si tu es perdu.`,
+        t(user, 'express_format_error').replace('{exemple}', exemple || t(user, 'catalog_fallback_example')),
         phoneId);
     }
   }
 
   // MENU PAR DÉFAUT SI AUCUNE COMMANDE N'EST RECONNUE
-  const defaultMessage = `${t(user, 'welcome')}\n\n${t(user, 'express_prompt')}\n\n💡 *AIDE* pour toutes les commandes, *MENU* pour naviguer.`;
-  return await envoyerTexte(phone, defaultMessage, phoneId);
+  return await envoyerTexte(phone, t(user, 'default_message'), phoneId);
 }
 
 // ==========================================
@@ -2343,6 +3347,12 @@ app.post('/webhook', verifierSignatureMeta, (req, res) => {
         messagesTraites.clear();
       }
 
+      // Fenêtre de session WhatsApp (24h) : date du dernier message reçu de ce numéro, utilisée par
+      // la fonction de notification fiable pour choisir message libre ou modèle Meta. Sans attendre
+      // le résultat (n'affecte jamais le traitement du message), et sans effet si le vendeur n'existe pas encore.
+      supabase.from('users').update({ last_inbound_at: new Date().toISOString() }).eq('phone_number', phone)
+        .then(({ error }) => { if (error) console.error("Erreur mise à jour last_inbound_at:", error); });
+
       let text = null;
       let interactiveId = null;
       let imageId = null;
@@ -2357,6 +3367,9 @@ app.post('/webhook', verifierSignatureMeta, (req, res) => {
         }
       } else if (message.type === 'image') {
         imageId = message.image.id;
+      } else if (message.type === 'document' && message.document && message.document.mime_type && message.document.mime_type.startsWith('image/')) {
+        // Une image envoyée en tant que document (qualité d'origine préservée) est traitée comme une image classique.
+        imageId = message.document.id;
       }
 
       traiterMessageEntrant(phone, text, interactiveId, phoneId, imageId).catch(err => {
