@@ -104,6 +104,8 @@ const translations = {
     catalog_add_row_title: "Ajouter un article",
     catalog_add_row_desc: "Nouveau produit ou service",
     catalog_flexible_price: "Prix flexible",
+    catalog_more_items: "Plus d'articles",
+    catalog_back_to_start: "Retour au début",
     catalog_product_chosen: "*{nom}*\nPrix catalogue : *{prix} FCFA*\n\nQuelle quantité, et à quel prix ?\nExemple : `2, 4500`\nOu juste la quantité pour garder le prix catalogue.",
     catalog_price_error: "Je n'ai pas compris ce montant.\nÉcris par exemple `2, 4500`, ou juste `2`.",
     catalog_bulk_success_one: "✅ *1 article ajouté* à ton catalogue.",
@@ -222,6 +224,8 @@ const translations = {
     catalog_add_row_title: "Add an item",
     catalog_add_row_desc: "New product or service",
     catalog_flexible_price: "Flexible price",
+    catalog_more_items: "More items",
+    catalog_back_to_start: "Back to start",
     catalog_product_chosen: "*{nom}*\nCatalog price: *{prix} FCFA*\n\nWhat quantity, and at what price?\nExample: `2, 4500`\nOr just the quantity to keep the catalog price.",
     catalog_price_error: "I didn't understand that amount.\nWrite for example `2, 4500`, or just `2`.",
     catalog_bulk_success_one: "✅ *1 item added* to your catalog.",
@@ -502,8 +506,15 @@ async function envoyerBoutonsCart(phone, user, items, phoneId) {
 }
 
 // 3. Ouvrir le catalogue interactif du vendeur
-async function ouvrirCatalogueVendeur(phone, user, conv, phoneId) {
-  const { data: products } = await supabase.from('products').select('*').eq('user_phone', phone).limit(9);
+async function ouvrirCatalogueVendeur(phone, user, conv, phoneId, page = 0) {
+  const CATALOG_PAGE_SIZE = 8;
+  const { count: totalProducts } = await supabase.from('products').select('*', { count: 'exact', head: true }).eq('user_phone', phone);
+  const { data: products } = await supabase
+    .from('products')
+    .select('*')
+    .eq('user_phone', phone)
+    .order('id')
+    .range(page * CATALOG_PAGE_SIZE, page * CATALOG_PAGE_SIZE + CATALOG_PAGE_SIZE - 1);
 
   const rows = [{ id: 'catalog_add', title: t(user, 'catalog_add_row_title'), description: t(user, 'catalog_add_row_desc') }];
   (products || []).forEach(p => rows.push({
@@ -511,6 +522,13 @@ async function ouvrirCatalogueVendeur(phone, user, conv, phoneId) {
     title: p.name.substring(0, 24),
     description: p.price ? `${p.price.toLocaleString('fr-FR')} FCFA` : t(user, 'catalog_flexible_price')
   }));
+
+  const hasMore = (totalProducts || 0) > (page + 1) * CATALOG_PAGE_SIZE;
+  if (hasMore) {
+    rows.push({ id: `catalog_page_${page + 1}`, title: t(user, 'catalog_more_items') });
+  } else if (page > 0) {
+    rows.push({ id: 'catalog_page_0', title: t(user, 'catalog_back_to_start') });
+  }
 
   try {
     await axios.post(
@@ -2178,6 +2196,11 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
 
     if (interactiveId === 'btn_add_more') {
       return await ouvrirCatalogueVendeur(phone, user, conv, phoneId);
+    }
+
+    if (interactiveId.startsWith('catalog_page_')) {
+      const page = parseInt(interactiveId.replace('catalog_page_', ''), 10) || 0;
+      return await ouvrirCatalogueVendeur(phone, user, conv, phoneId, page);
     }
 
     if (interactiveId === 'btn_finish_cart') {
