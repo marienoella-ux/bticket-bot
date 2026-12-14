@@ -1217,6 +1217,12 @@ const PAWAPAY_NOT_FOUND_TIMEOUT_MS = 30 * 60 * 1000;
 const PAWAPAY_RECONCILIATION_RECHECK_MS = 20 * 60 * 1000; // rythme lent (15-30 min) pour un dépôt déjà vu en IN_RECONCILIATION
 const PAWAPAY_RECONCILIATION_EXPIRE_MS = 48 * 60 * 60 * 1000;
 
+// Retard entre deux tentatives d'envoi après un échec (vendeur/admin, notification IN_RECONCILIATION) :
+// évite de retenter à chaque passage du filet (60s) tant qu'un essai a déjà échoué récemment. En mémoire
+// (durée de vie du process) : un redémarrage ne cause qu'un essai immédiat de plus, sans conséquence.
+const RECONCILIATION_NOTIF_RETRY_MS = 15 * 60 * 1000;
+const dernierEssaiNotificationReconciliation = new Map(); // `${deposit_id}:vendor`/`:admin` -> timestamp du dernier échec
+
 // Protège contre le chevauchement : un passage ne démarre pas si le précédent tourne encore.
 let verificationPawapayEnCours = false;
 
@@ -1273,35 +1279,39 @@ async function verifierPaiementsPawapayEnAttente() {
         continue;
       }
 
-      const { data: majVendeurNotif } = await supabase
-        .from('recharge_payments')
-        .update({ vendor_notified_at: new Date().toISOString() })
-        .eq('deposit_id', paiement.deposit_id)
-        .is('vendor_notified_at', null)
-        .select();
-
-      if (majVendeurNotif && majVendeurNotif.length > 0) {
-        await envoyerTexte(
+      // Drapeaux posés UNIQUEMENT après un envoi réussi (jamais avant) ; un échec attend
+      // RECONCILIATION_NOTIF_RETRY_MS avant de retenter, plutôt que de rejouer à chaque passage (60s).
+      const cleVendeur = `${paiement.deposit_id}:vendor`;
+      const dernierEchecVendeur = dernierEssaiNotificationReconciliation.get(cleVendeur);
+      if (!paiement.vendor_notified_at && (!dernierEchecVendeur || Date.now() - dernierEchecVendeur >= RECONCILIATION_NOTIF_RETRY_MS)) {
+        const succesVendeur = await envoyerTexte(
           paiement.phone_number,
           t(vendeurPourLangue, 'pawapay_reconciliation_vendor'),
           WHATSAPP_PHONE_NUMBER_ID
         );
+        if (succesVendeur) {
+          await supabase.from('recharge_payments').update({ vendor_notified_at: new Date().toISOString() }).eq('deposit_id', paiement.deposit_id);
+          dernierEssaiNotificationReconciliation.delete(cleVendeur);
+        } else {
+          dernierEssaiNotificationReconciliation.set(cleVendeur, Date.now());
+        }
       }
 
       if (ADMIN_PHONE) {
-        const { data: majAdminNotif } = await supabase
-          .from('recharge_payments')
-          .update({ admin_notified_at: new Date().toISOString() })
-          .eq('deposit_id', paiement.deposit_id)
-          .is('admin_notified_at', null)
-          .select();
-
-        if (majAdminNotif && majAdminNotif.length > 0) {
-          await envoyerTexte(
+        const cleAdmin = `${paiement.deposit_id}:admin`;
+        const dernierEchecAdmin = dernierEssaiNotificationReconciliation.get(cleAdmin);
+        if (!paiement.admin_notified_at && (!dernierEchecAdmin || Date.now() - dernierEchecAdmin >= RECONCILIATION_NOTIF_RETRY_MS)) {
+          const succesAdmin = await envoyerTexte(
             ADMIN_PHONE,
             `Paiement pawaPay en vérification prolongée (IN_RECONCILIATION)\nDépôt : ${paiement.deposit_id}\nVendeur : ${masquerNumeroPawaPay(paiement.phone_number)}`,
             WHATSAPP_PHONE_NUMBER_ID
           );
+          if (succesAdmin) {
+            await supabase.from('recharge_payments').update({ admin_notified_at: new Date().toISOString() }).eq('deposit_id', paiement.deposit_id);
+            dernierEssaiNotificationReconciliation.delete(cleAdmin);
+          } else {
+            dernierEssaiNotificationReconciliation.set(cleAdmin, Date.now());
+          }
         }
       }
 
