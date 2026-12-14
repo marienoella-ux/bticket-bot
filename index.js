@@ -1676,6 +1676,10 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     const colQtyX = 535;
     const colUnitRight = 725;
     const colTotalRight = contentRight;
+    // Largeur max allouée à chaque montant avant qu'on réduise la taille de police (évite le chevauchement
+    // avec la colonne voisine quand le nombre a beaucoup de chiffres, ex. un total à 12 chiffres)
+    const colUnitMaxWidth = colUnitRight - (colQtyX + 50);
+    const colTotalMaxWidth = (colTotalRight - 8) - (colUnitRight + 20);
 
     let logoImg = null;
     if (user.logo_url) {
@@ -1702,6 +1706,18 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     const formatFCFA = (n) => `${Number(n || 0).toLocaleString(localeRecu).replace(/\u00a0/g, ' ')} FCFA`;
     const formatNum = (n) => `${Number(n || 0).toLocaleString(localeRecu).replace(/\u00a0/g, ' ')}`;
+
+    // Dessine un montant en r\u00e9duisant la taille de police si besoin pour qu'il tienne dans maxWidth
+    // (emp\u00eache un tr\u00e8s grand nombre de chevaucher la colonne voisine)
+    function dessinerNombreAjuste(ctx, text, x, y, maxWidth, taillePolice, taillePoliceMin, prefixePolice, famillePolice) {
+      let taille = taillePolice;
+      ctx.font = `${prefixePolice}${taille}px ${famillePolice}`;
+      while (taille > taillePoliceMin && ctx.measureText(text).width > maxWidth) {
+        taille -= 1;
+        ctx.font = `${prefixePolice}${taille}px ${famillePolice}`;
+      }
+      ctx.fillText(text, x, y);
+    }
 
     function drawRoundRect(ctx, x, y, w, h, r) {
       const radius = Math.min(r, w / 2, h / 2);
@@ -1925,12 +1941,10 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
       ctx.textAlign = 'right';
       ctx.fillStyle = texteSecondaire;
-      ctx.font = '21px ui-monospace, monospace';
-      ctx.fillText(formatNum(unitPrice), colUnitRight, rowY);
+      dessinerNombreAjuste(ctx, formatNum(unitPrice), colUnitRight, rowY, colUnitMaxWidth, 21, 11, '', 'ui-monospace, monospace');
 
       ctx.fillStyle = textePrincipal;
-      ctx.font = 'bold 22px ui-monospace, monospace';
-      ctx.fillText(formatNum(lineTotal), colTotalRight - 8, rowY);
+      dessinerNombreAjuste(ctx, formatNum(lineTotal), colTotalRight - 8, rowY, colTotalMaxWidth, 22, 11, 'bold ', 'ui-monospace, monospace');
 
       ctx.strokeStyle = bordureDouce;
       ctx.lineWidth = 1.2;
