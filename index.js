@@ -1,9 +1,20 @@
 const express = require('express');
 const axios = require('axios');
 const crypto = require('crypto');
+const path = require('path');
 const FormData = require('form-data');
-const { createCanvas, loadImage } = require('@napi-rs/canvas');
+const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
 const { createClient } = require('@supabase/supabase-js');
+
+// Police embarquée (Inter, licence OFL, voir fonts/OFL.txt) : garantit les accents et les chiffres sur le
+// reçu même si Render ne dispose d'aucune police système correspondant aux familles demandées (Georgia,
+// sans-serif, ui-monospace), auquel cas elle sert de dernier recours dans chaque pile de polices du reçu.
+try {
+  GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'Inter-Regular.ttf'), 'Inter');
+  GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'Inter-Bold.ttf'), 'Inter');
+} catch (err) {
+  console.error("Police Inter non chargée (le reçu utilisera les polices système disponibles) :", err.message);
+}
 const BRAINIACS_ICON_B64 = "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";
 let brainiacsIconImg = null; // mis en cache après le premier chargement
 const TARIF_REF_FCFA = 35;        // prix moyen pondéré par reçu, sert à convertir un montant en crédits
@@ -1730,6 +1741,22 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       ctx.closePath();
     }
 
+    // Dessine une coche comme une forme vectorielle (et non le caractère "✓", dont le rendu dépend
+    // d'une police système pouvant manquer ce glyphe) ; (x0, y0) = coin haut-gauche de son carré englobant
+    function dessinerCoche(ctx, x0, y0, taille, couleur, epaisseur) {
+      ctx.save();
+      ctx.strokeStyle = couleur;
+      ctx.lineWidth = epaisseur;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x0, y0 + taille * 0.5);
+      ctx.lineTo(x0 + taille * 0.38, y0 + taille * 0.85);
+      ctx.lineTo(x0 + taille * 1.0, y0 + taille * 0.12);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Calcul dynamique de la hauteur (minimum ratio A4)
     const topBannerH = 14;
     const headerTopY = 58;
@@ -1820,7 +1847,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       ctx.fillRect(padX + 16, headerTopY + badgeSize - 10, badgeSize - 32, 4);
 
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 30px Georgia, serif';
+      ctx.font = 'bold 30px Georgia, serif, Inter';
       ctx.textAlign = 'center';
       ctx.fillText(initial, padX + badgeSize / 2, headerTopY + 8 + badgeSize / 2 + 10);
 
@@ -1829,11 +1856,11 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = textePrincipal;
-    ctx.font = 'bold 34px Georgia, serif';
+    ctx.font = 'bold 34px Georgia, serif, Inter';
     ctx.fillText(shopName.slice(0, 22), textStartX, headerTopY + 42, 430);
 
     ctx.fillStyle = texteSecondaire;
-    ctx.font = '20px sans-serif';
+    ctx.font = '20px sans-serif, Inter';
     ctx.fillText(langRecu === 'en' ? 'Payment receipt' : 'Reçu de paiement', textStartX, headerTopY + 76);
 
     // --- EN-TÊTE : DROITE (Type de document, N°, Date) ---
@@ -1844,15 +1871,15 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'right';
     ctx.fillStyle = vertProfond;
-    ctx.font = 'bold 36px Georgia, serif';
+    ctx.font = 'bold 36px Georgia, serif, Inter';
     ctx.fillText(langRecu === 'en' ? 'RECEIPT' : 'REÇU', contentRight, headerTopY + 38);
 
     ctx.fillStyle = textePrincipal;
-    ctx.font = 'bold 20px ui-monospace, monospace';
+    ctx.font = 'bold 20px ui-monospace, monospace, Inter';
     ctx.fillText(`${langRecu === 'en' ? 'No.' : 'N°'} ${receiptNum}`, contentRight, headerTopY + 70);
 
     ctx.fillStyle = texteMuet;
-    ctx.font = '18px sans-serif';
+    ctx.font = '18px sans-serif, Inter';
     ctx.fillText(`${dateStr} · ${timeStr}`, contentRight, headerTopY + 98);
 
     // Ligne de séparation
@@ -1873,11 +1900,11 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = texteMuet;
-    ctx.font = 'bold 15px sans-serif';
+    ctx.font = 'bold 15px sans-serif, Inter';
     ctx.fillText(langRecu === 'en' ? 'CUSTOMER' : 'CLIENT', padX + 24, metaBoxTopY + 30);
 
     ctx.fillStyle = textePrincipal;
-    ctx.font = 'bold 28px Georgia, serif';
+    ctx.font = 'bold 28px Georgia, serif, Inter';
     ctx.fillText(String(clientName || 'Client').slice(0, 34), padX + 24, metaBoxTopY + 66, 520);
 
     // Badge statut "PAYÉ" à droite dans le bloc
@@ -1894,13 +1921,22 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     ctx.stroke();
 
     ctx.fillStyle = vertProfond;
-    ctx.font = 'bold 16px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(langRecu === 'en' ? '✓ PAID' : '✓ PAYÉ', badgeX + badgeW / 2, badgeY + 25);
+    ctx.font = 'bold 16px sans-serif, Inter';
+    const badgeLabel = langRecu === 'en' ? 'PAID' : 'PAYÉ';
+    const badgeLabelW = ctx.measureText(badgeLabel).width;
+    const badgeCheckSize = 14;
+    const badgeGap = 8;
+    const badgeBlockW = badgeCheckSize + badgeGap + badgeLabelW;
+    const badgeBlockX = badgeX + (badgeW - badgeBlockW) / 2;
+    const badgeCenterY = badgeY + badgeH / 2;
+
+    dessinerCoche(ctx, badgeBlockX, badgeCenterY - badgeCheckSize / 2, badgeCheckSize, vertProfond, 2.5);
+    ctx.textAlign = 'left';
+    ctx.fillText(badgeLabel, badgeBlockX + badgeCheckSize + badgeGap, badgeCenterY + 6);
 
     // --- EN-TÊTE DU TABLEAU ---
     ctx.fillStyle = texteSecondaire;
-    ctx.font = 'bold 16px sans-serif';
+    ctx.font = 'bold 16px sans-serif, Inter';
     ctx.textAlign = 'left';
     ctx.fillText(langRecu === 'en' ? 'DESCRIPTION' : 'DÉSIGNATION', padX, tableHeaderY);
     ctx.textAlign = 'center';
@@ -1931,20 +1967,20 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
       ctx.textAlign = 'left';
       ctx.fillStyle = textePrincipal;
-      ctx.font = 'bold 23px Georgia, serif';
+      ctx.font = 'bold 23px Georgia, serif, Inter';
       ctx.fillText(String(item.name || 'Article').slice(0, 28), padX + 8, rowY, 370);
 
       ctx.textAlign = 'center';
       ctx.fillStyle = texteSecondaire;
-      ctx.font = '21px ui-monospace, monospace';
+      ctx.font = '21px ui-monospace, monospace, Inter';
       ctx.fillText(`${qty}`, colQtyX, rowY);
 
       ctx.textAlign = 'right';
       ctx.fillStyle = texteSecondaire;
-      dessinerNombreAjuste(ctx, formatNum(unitPrice), colUnitRight, rowY, colUnitMaxWidth, 21, 11, '', 'ui-monospace, monospace');
+      dessinerNombreAjuste(ctx, formatNum(unitPrice), colUnitRight, rowY, colUnitMaxWidth, 21, 11, '', 'ui-monospace, monospace, Inter');
 
       ctx.fillStyle = textePrincipal;
-      dessinerNombreAjuste(ctx, formatNum(lineTotal), colTotalRight - 8, rowY, colTotalMaxWidth, 22, 11, 'bold ', 'ui-monospace, monospace');
+      dessinerNombreAjuste(ctx, formatNum(lineTotal), colTotalRight - 8, rowY, colTotalMaxWidth, 22, 11, 'bold ', 'ui-monospace, monospace, Inter');
 
       ctx.strokeStyle = bordureDouce;
       ctx.lineWidth = 1.2;
@@ -1969,22 +2005,22 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = texteSecondaire;
-    ctx.font = 'bold 16px sans-serif';
+    ctx.font = 'bold 16px sans-serif, Inter';
     ctx.fillText(langRecu === 'en' ? 'TOTAL AMOUNT PAID' : 'MONTANT TOTAL RÉGLÉ', summaryBoxX + 24, summaryTopY + 34);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = vertProfond;
-    ctx.font = 'bold 32px ui-monospace, monospace';
+    ctx.font = 'bold 32px ui-monospace, monospace, Inter';
     ctx.fillText(formatFCFA(totalAmount), contentRight - 24, summaryTopY + 80, summaryBoxW - 48);
 
     // --- MESSAGE DE REMERCIEMENT ---
     ctx.textAlign = 'center';
     ctx.fillStyle = textePrincipal;
-    ctx.font = 'italic 22px Georgia, serif';
+    ctx.font = 'italic 22px Georgia, serif, Inter';
     ctx.fillText(langRecu === 'en' ? 'Thank you for your trust!' : 'Merci pour votre confiance !', width / 2, noteY);
 
     ctx.fillStyle = texteMuet;
-    ctx.font = '16px sans-serif';
+    ctx.font = '16px sans-serif, Inter';
     ctx.fillText(langRecu === 'en' ? 'Document generated automatically via WhatsApp.' : 'Document généré automatiquement via WhatsApp.', width / 2, noteY + 28);
 
     // --- PIED DE PAGE FIXE ---
@@ -2011,9 +2047,9 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     const prefixText = langRecu === 'en' ? 'Made with B-Ticket · a product of' : 'Fait avec B-Ticket · un produit';
     const brandText = 'Brainiacs';
 
-    ctx.font = '17px sans-serif';
+    ctx.font = '17px sans-serif, Inter';
     const wPrefix = ctx.measureText(prefixText).width;
-    ctx.font = 'bold 17px sans-serif';
+    ctx.font = 'bold 17px sans-serif, Inter';
     const wBrand = ctx.measureText(brandText).width;
 
     const iconH = 20;
@@ -2024,7 +2060,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = texteMuet;
-    ctx.font = '17px sans-serif';
+    ctx.font = '17px sans-serif, Inter';
     ctx.fillText(prefixText, cursorX, footerTextY);
     cursorX += wPrefix + gap;
 
@@ -2034,7 +2070,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
     }
 
     ctx.fillStyle = vertProfond;
-    ctx.font = 'bold 17px sans-serif';
+    ctx.font = 'bold 17px sans-serif, Inter';
     ctx.fillText(brandText, cursorX, footerTextY);
 
     const imageBuffer = canvas.toBuffer('image/png');
