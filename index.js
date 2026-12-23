@@ -2537,7 +2537,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `- *CREDITS* : distribuer les 15 reçus gratuits du mois\n` +
         `- *RECHARGE <numéro> <quota>* : ajouter des reçus\n` +
         `- *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : suspendre ou réactiver\n` +
-        `- *RAPPORT* : rapport hebdomadaire`;
+        `- *RAPPORT* : rapport hebdomadaire\n` +
+        `- *PARRAINAGES* : vue d'ensemble du parrainage`;
 
       return await envoyerTexte(phone, adminMsg, phoneId);
     }
@@ -2598,6 +2599,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         .map(pack => `- ${pack} reçus : ${parPack[pack]}`)
         .join('\n');
 
+      const statsParrainage = await calculerStatsParrainage();
+
       const rapportMsg =
         `RAPPORT HEBDOMADAIRE (7 derniers jours)\n\n` +
         `1. Nouveaux inscrits : ${nouveauxInscrits || 0}\n` +
@@ -2607,7 +2610,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `5. Recharges pawaPay payées : ${(rechargesSemaine || []).length} pour ${montantTotal.toLocaleString('fr-FR')} FCFA` +
         (repartition ? `\n${repartition}` : '') + `\n` +
         `   Recharges manuelles validées : ${(rechargesManuellesSemaine || []).length} pour ${montantManuel.toLocaleString('fr-FR')} FCFA\n` +
-        `   Vendeurs distincts ayant payé : ${vendeursPayeurs.size}`;
+        `   Vendeurs distincts ayant payé : ${vendeursPayeurs.size}\n` +
+        `6. Parrainage : ${statsParrainage.nouveauxFilleulsSemaine} nouveau(x) filleul(s), ${statsParrainage.recompensesSemaineActifs} récompensé(s), ${statsParrainage.recusOffertsSemaine} reçus offerts`;
 
       return await envoyerTexte(phone, rapportMsg, phoneId);
     }
