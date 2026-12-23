@@ -1016,9 +1016,18 @@ async function calculerStatsParrainage() {
   const recompensesSemaineTotal = filleulsSemaineTous.filter(f => f.referral_rewarded).length;
   const recusOffertsSemaine = recompensesSemaineTotal * (REFERRAL_BONUS_PARRAIN + REFERRAL_BONUS_FILLEUL);
 
+  // Signal d'alerte : parrain ayant plus de 5 filleuls inscrits sur les 7 derniers jours.
+  const comptesRecents = {};
+  filleulsSemaineActifs.forEach(f => {
+    comptesRecents[f.referred_by] = (comptesRecents[f.referred_by] || 0) + 1;
+  });
+  const aSurveiller = Object.entries(comptesRecents)
+    .filter(([, n]) => n > 5)
+    .map(([phone]) => ({ nom: nomParrain(phone), numero: masquerNumeroPawaPay(phone) }));
+
   return {
     filleulsInscrits, recompensesActifs, enAttente, recusOfferts,
-    top5Parrains, derniersFilleuls,
+    top5Parrains, derniersFilleuls, aSurveiller,
     nouveauxFilleulsSemaine, recompensesSemaineActifs, recusOffertsSemaine
   };
 }
@@ -2612,6 +2621,14 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `Récompensés : ${stats.recompensesActifs}\n` +
         `En attente du 1er reçu : ${stats.enAttente}\n` +
         `Reçus offerts : ${stats.recusOfferts}\n`;
+
+      if (stats.aSurveiller.length > 0) {
+        msg += `\n*À surveiller* (plus de 5 filleuls en 7 jours)\n`;
+        msg += stats.aSurveiller
+          .map(p => `- ${p.nom} (${p.numero})`)
+          .join('\n');
+        msg += `\n`;
+      }
 
       if (stats.top5Parrains.length > 0) {
         msg += `\n*Top 5 parrains*\n`;
