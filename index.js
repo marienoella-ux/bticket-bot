@@ -1032,6 +1032,43 @@ async function calculerStatsParrainage() {
   };
 }
 
+// Construit le message PARRAINAGES ; limiteDerniersFilleuls permet de raccourcir la liste des derniers
+// filleuls (seule section tronquée si le message dépasse 1024 caractères, voir l'appel dans PARRAINAGES).
+function construireMessageParrainages(stats, limiteDerniersFilleuls) {
+  let msg =
+    `*PARRAINAGE*\n\n` +
+    `Filleuls inscrits : ${stats.filleulsInscrits}\n` +
+    `Récompensés : ${stats.recompensesActifs}\n` +
+    `En attente du 1er reçu : ${stats.enAttente}\n` +
+    `Reçus offerts : ${stats.recusOfferts}\n`;
+
+  if (stats.aSurveiller.length > 0) {
+    msg += `\n*À surveiller* (plus de 5 filleuls en 7 jours)\n`;
+    msg += stats.aSurveiller
+      .map(p => `- ${p.nom} (${p.numero})`)
+      .join('\n');
+    msg += `\n`;
+  }
+
+  if (stats.top5Parrains.length > 0) {
+    msg += `\n*Top 5 parrains*\n`;
+    msg += stats.top5Parrains
+      .map(p => `- ${p.nom} (${p.numero}) : ${p.total} filleul(s), dont ${p.recompenses} récompensé(s)`)
+      .join('\n');
+    msg += `\n`;
+  }
+
+  const derniers = stats.derniersFilleuls.slice(0, limiteDerniersFilleuls);
+  if (derniers.length > 0) {
+    msg += `\n*Derniers filleuls*\n`;
+    msg += derniers
+      .map(f => `- ${f.date} · ${f.boutiqueParrain} · ${f.statut}`)
+      .join('\n');
+  }
+
+  return msg;
+}
+
 // 4. Demander le nom du client
 async function envoyerDemandeClient(phone, user, conv, phoneId) {
   try {
@@ -2619,34 +2656,14 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     if (textUpper === 'PARRAINAGES') {
       const stats = await calculerStatsParrainage();
 
-      let msg =
-        `*PARRAINAGE*\n\n` +
-        `Filleuls inscrits : ${stats.filleulsInscrits}\n` +
-        `Récompensés : ${stats.recompensesActifs}\n` +
-        `En attente du 1er reçu : ${stats.enAttente}\n` +
-        `Reçus offerts : ${stats.recusOfferts}\n`;
-
-      if (stats.aSurveiller.length > 0) {
-        msg += `\n*À surveiller* (plus de 5 filleuls en 7 jours)\n`;
-        msg += stats.aSurveiller
-          .map(p => `- ${p.nom} (${p.numero})`)
-          .join('\n');
-        msg += `\n`;
-      }
-
-      if (stats.top5Parrains.length > 0) {
-        msg += `\n*Top 5 parrains*\n`;
-        msg += stats.top5Parrains
-          .map(p => `- ${p.nom} (${p.numero}) : ${p.total} filleul(s), dont ${p.recompenses} récompensé(s)`)
-          .join('\n');
-        msg += `\n`;
-      }
-
-      if (stats.derniersFilleuls.length > 0) {
-        msg += `\n*Derniers filleuls*\n`;
-        msg += stats.derniersFilleuls
-          .map(f => `- ${f.date} · ${f.boutiqueParrain} · ${f.statut}`)
-          .join('\n');
+      // Limite volontaire de 1024 caractères : si dépassée, on réduit la liste des derniers filleuls
+      // (la section la plus compressible, sans perte d'information sur les totaux ni le top 5) jusqu'à
+      // tenir dans la limite, au besoin jusqu'à la supprimer entièrement.
+      let limiteDerniersFilleuls = stats.derniersFilleuls.length;
+      let msg = construireMessageParrainages(stats, limiteDerniersFilleuls);
+      while (msg.length > 1024 && limiteDerniersFilleuls > 0) {
+        limiteDerniersFilleuls -= 1;
+        msg = construireMessageParrainages(stats, limiteDerniersFilleuls);
       }
 
       return await envoyerTexte(phone, msg, phoneId);
