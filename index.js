@@ -426,6 +426,14 @@ function parseNombre(str) {
   return nettoye ? parseInt(nettoye, 10) : NaN;
 }
 
+// Étapes de conversation faisant partie d'une vente en cours (construction ou modification du panier) :
+// PROFIL y est refusé (message cart_guard déjà existant) pour ne jamais faire perdre une vente en cours.
+const ETAPES_VENTE_EN_COURS = [
+  'CART_ACTIVE', 'CATALOG_BULK_SELECT', 'NEGOTIATE_PRICE', 'NEGOTIATE_PRICE_AMBIGUOUS',
+  'CONFIRM_LARGE_ITEM', 'ASK_CLIENT_NAME', 'CONFIRM_SALE',
+  'EDIT_SALE_MENU', 'EDIT_SALE_ITEM_ACTION', 'EDIT_SALE_CLIENT_NAME'
+];
+
 // Mots-clés reconnus comme commandes ailleurs dans le bot : une valeur de profil (prénom/boutique) qui se
 // résume à l'un d'eux est refusée, pour ne pas coincer le routage des commandes derrière un prénom "Menu" etc.
 const MOTS_COMMANDE_RESERVES = [
@@ -2766,6 +2774,9 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
   }
 
   if (text && ['profil', 'profile'].includes(text.toLowerCase().trim())) {
+    if (conv && ETAPES_VENTE_EN_COURS.includes(conv.step)) {
+      return await envoyerTexte(phone, t(user, 'cart_guard'), phoneId);
+    }
     return await envoyerProfilVendeur(phone, user, phoneId);
   }
 
