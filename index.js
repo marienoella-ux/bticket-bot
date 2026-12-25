@@ -224,6 +224,17 @@ const translations = {
     logo_request: "*Ajouter ton logo*\nEnvoie-moi ton logo en photo (idéalement carré).\nPour qu'il reste bien net sur tes reçus, envoie-le plutôt comme *document* : touche le trombone (ou le +) dans WhatsApp, puis *Document*.",
     logo_saved: "✅ *Logo enregistré.* Il apparaîtra sur tes prochains reçus.",
 
+    profil_body: "*Ton profil*\nPrénom : *{prenom}*\nBoutique : *{boutique}*\n\nQue veux-tu modifier ?",
+    btn_profil_first_name: "Mon prénom",
+    btn_profil_shop_name: "Ma boutique",
+    btn_profil_logo: "Mon logo",
+    edit_profile_first_name_prompt: "Écris ton nouveau prénom.",
+    edit_profile_shop_name_prompt: "Écris le nouveau nom de ta boutique.",
+    edit_profile_invalid: "Je n'ai pas compris. Écris juste la nouvelle valeur.",
+    edit_profile_shop_name_too_long: "Nom trop long (30 caractères maximum) : il doit tenir sur le reçu, où il apparaît en majuscules.",
+    edit_profile_first_name_saved: "✅ *Prénom mis à jour :* {valeur}.",
+    edit_profile_shop_name_saved: "✅ *Boutique mise à jour :* {valeur}.\nElle apparaîtra sur tes prochains reçus.",
+
     sales_history_empty: "Tu n'as pas encore de vente enregistrée. Écris : `Article, Quantité, Prix` pour faire ton premier reçu.",
     sales_history_title: "Tes 5 dernières ventes",
     sales_history_line: "- {jjmm} · {client} : *{total} FCFA*\n"
@@ -364,6 +375,17 @@ const translations = {
     logo_skip_confirm: "Okay, you can add your logo later with LOGO.",
     logo_request: "*Add your logo*\nSend me your logo as a photo (ideally square).\nTo keep it sharp on your receipts, send it as a *document* instead: tap the paperclip (or the +) in WhatsApp, then *Document*.",
     logo_saved: "✅ *Logo saved.* It will appear on your next receipts.",
+
+    profil_body: "*Your profile*\nFirst name: *{prenom}*\nShop: *{boutique}*\n\nWhat would you like to change?",
+    btn_profil_first_name: "My first name",
+    btn_profil_shop_name: "My shop",
+    btn_profil_logo: "My logo",
+    edit_profile_first_name_prompt: "Write your new first name.",
+    edit_profile_shop_name_prompt: "Write your shop's new name.",
+    edit_profile_invalid: "I didn't understand. Just write the new value.",
+    edit_profile_shop_name_too_long: "Name too long (30 characters max): it needs to fit on the receipt, where it appears in capital letters.",
+    edit_profile_first_name_saved: "✅ *First name updated:* {valeur}.",
+    edit_profile_shop_name_saved: "✅ *Shop updated:* {valeur}.\nIt will appear on your next receipts.",
 
     sales_history_empty: "You don't have any recorded sales yet. Write: `Item, Quantity, Price` to make your first receipt.",
     sales_history_title: "Your last 5 sales",
@@ -595,6 +617,38 @@ async function envoyerMenuPrincipal(phone, user, phoneId) {
     );
   } catch (err) {
     console.error("Erreur envoyerMenuPrincipal:", err.response ? err.response.data : err.message);
+  }
+}
+
+// PROFIL : affiche prénom/boutique actuels avec 3 boutons (prénom, boutique, logo)
+async function envoyerProfilVendeur(phone, user, phoneId) {
+  const body = t(user, 'profil_body')
+    .replace('{prenom}', user.first_name || '')
+    .replace('{boutique}', user.shop_name || '');
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: body },
+          action: {
+            buttons: [
+              { type: 'reply', reply: { id: 'profil_first_name', title: t(user, 'btn_profil_first_name') } },
+              { type: 'reply', reply: { id: 'profil_shop_name', title: t(user, 'btn_profil_shop_name') } },
+              { type: 'reply', reply: { id: 'profil_logo', title: t(user, 'btn_profil_logo') } }
+            ]
+          }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+  } catch (err) {
+    console.error("Erreur envoyerProfilVendeur:", err.response ? err.response.data : err.message);
   }
 }
 
@@ -2690,6 +2744,10 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     return await envoyerTexte(phone, t(user, 'logo_request'), phoneId);
   }
 
+  if (text && ['profil', 'profile'].includes(text.toLowerCase().trim())) {
+    return await envoyerProfilVendeur(phone, user, phoneId);
+  }
+
   // ------------------------------------------
   // CLIC SUR LES BOUTONS INTERACTIFS
   // ------------------------------------------
@@ -2801,6 +2859,21 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     }
     if (interactiveId === 'btn_menu_help'){
       return await envoyerAide(phone, user, phoneId);
+    }
+
+    if (interactiveId === 'profil_first_name') {
+      await supabase.from('conversations').upsert({ phone_number: phone, step: 'EDIT_PROFILE_FIRST_NAME' });
+      return await envoyerTexte(phone, t(user, 'edit_profile_first_name_prompt'), phoneId);
+    }
+
+    if (interactiveId === 'profil_shop_name') {
+      await supabase.from('conversations').upsert({ phone_number: phone, step: 'EDIT_PROFILE_SHOP_NAME' });
+      return await envoyerTexte(phone, t(user, 'edit_profile_shop_name_prompt'), phoneId);
+    }
+
+    if (interactiveId === 'profil_logo') {
+      await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_LOGO' });
+      return await envoyerTexte(phone, t(user, 'logo_request'), phoneId);
     }
 
     if (interactiveId === 'btn_client_default') {
