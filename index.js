@@ -107,6 +107,7 @@ const translations = {
       "- *RECHARGE* : recharger ton solde\n" +
       "- *PARRAINAGE* : inviter et gagner des reçus\n" +
       "- *LANGUE* : passer en anglais\n" +
+      "- *PROFIL* : changer ton prénom ou ta boutique\n" +
       "- *AIDE* : revoir ce message\n\n" +
       "_15 reçus offerts chaque 1er du mois._",
 
@@ -260,6 +261,7 @@ const translations = {
       "LOGO: to put your logo on your receipts\n" +
       "RECHARGE: to top up your balance\n" +
       "REFERRAL: to invite and earn receipts\n" +
+      "PROFILE: to change your first name or shop\n" +
       "HELP: to see this message again\n\n" +
       "15 free receipts every 1st of the month.",
 
