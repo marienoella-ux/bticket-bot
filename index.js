@@ -426,6 +426,27 @@ function parseNombre(str) {
   return nettoye ? parseInt(nettoye, 10) : NaN;
 }
 
+// Mots-clés reconnus comme commandes ailleurs dans le bot : une valeur de profil (prénom/boutique) qui se
+// résume à l'un d'eux est refusée, pour ne pas coincer le routage des commandes derrière un prénom "Menu" etc.
+const MOTS_COMMANDE_RESERVES = [
+  'menu', 'aide', 'help', 'langue', 'language', 'lang', '/lang', 'vente',
+  'catalogue', 'catalog', 'recharge', 'logo', 'passer', 'skip', 'profil', 'profile'
+];
+
+// Validation commune prénom/boutique : 1 à 30 caractères après suppression des espaces en début/fin,
+// ni vide ni un simple mot de commande. tropLong distingue le cas ">30 caractères" (message dédié pour
+// la boutique, qui apparaît en majuscules sur le reçu) du reste (vide ou mot réservé).
+function validerNouveauProfil(texteBrut) {
+  const valeur = (texteBrut || '').trim();
+  if (!valeur || MOTS_COMMANDE_RESERVES.includes(valeur.toLowerCase())) {
+    return { valide: false, tropLong: false };
+  }
+  if (valeur.length > 30) {
+    return { valide: false, tropLong: true };
+  }
+  return { valide: true, valeur };
+}
+
 // ==========================================
 // MIDDLEWARE DE SÉCURITÉ WEBHOOK (HMAC-SHA256)
 // ==========================================
@@ -3142,6 +3163,27 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
   // Nouveau nom de client saisi depuis "Modifier la vente"
   if (conv && conv.step === 'EDIT_SALE_CLIENT_NAME' && text) {
     return await afficherRecuEbauche(phone, user, conv.data.items, text.trim(), phoneId);
+  }
+
+  // Nouveau prénom / nouvelle boutique saisis depuis PROFIL
+  if (conv && conv.step === 'EDIT_PROFILE_FIRST_NAME' && text) {
+    const r = validerNouveauProfil(text);
+    if (!r.valide) {
+      return await envoyerTexte(phone, t(user, 'edit_profile_invalid'), phoneId);
+    }
+    await supabase.from('users').update({ first_name: r.valeur }).eq('phone_number', user.phone_number);
+    await supabase.from('conversations').delete().eq('phone_number', phone);
+    return await envoyerTexte(phone, t(user, 'edit_profile_first_name_saved').replace('{valeur}', r.valeur), phoneId);
+  }
+
+  if (conv && conv.step === 'EDIT_PROFILE_SHOP_NAME' && text) {
+    const r = validerNouveauProfil(text);
+    if (!r.valide) {
+      return await envoyerTexte(phone, t(user, r.tropLong ? 'edit_profile_shop_name_too_long' : 'edit_profile_invalid'), phoneId);
+    }
+    await supabase.from('users').update({ shop_name: r.valeur }).eq('phone_number', user.phone_number);
+    await supabase.from('conversations').delete().eq('phone_number', phone);
+    return await envoyerTexte(phone, t(user, 'edit_profile_shop_name_saved').replace('{valeur}', r.valeur), phoneId);
   }
     // ------------------------------------------
   // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER/SKIP sort de l'étape, sinon on attend une photo
