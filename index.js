@@ -1994,6 +1994,28 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       ctx.fillText(text, x, y);
     }
 
+    // Même principe que dessinerNombreAjuste (réduit la police jusqu'à tailleMin pour tenir dans maxWidth),
+    // mais pour un texte (nom de boutique) plutôt qu'un montant : si le texte déborde encore à tailleMin,
+    // il est tronqué avec une ellipse ("…") plutôt que coupé net, pour ne jamais perdre silencieusement
+    // la fin du nom sans que ce soit visible.
+    function dessinerTexteAjusteAvecEllipse(ctx, text, x, y, maxWidth, taillePolice, taillePoliceMin, prefixePolice, famillePolice) {
+      let taille = taillePolice;
+      ctx.font = `${prefixePolice}${taille}px ${famillePolice}`;
+      while (taille > taillePoliceMin && ctx.measureText(text).width > maxWidth) {
+        taille -= 1;
+        ctx.font = `${prefixePolice}${taille}px ${famillePolice}`;
+      }
+
+      let texteAffiche = text;
+      if (ctx.measureText(texteAffiche).width > maxWidth) {
+        while (texteAffiche.length > 0 && ctx.measureText(texteAffiche + '…').width > maxWidth) {
+          texteAffiche = texteAffiche.slice(0, -1);
+        }
+        texteAffiche += '…';
+      }
+      ctx.fillText(texteAffiche, x, y);
+    }
+
     function drawRoundRect(ctx, x, y, w, h, r) {
       const radius = Math.min(r, w / 2, h / 2);
       ctx.beginPath();
@@ -2120,8 +2142,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = textePrincipal;
-    ctx.font = 'bold 34px Georgia, serif, Inter';
-    ctx.fillText(shopName.slice(0, 22), textStartX, headerTopY + 42, 430);
+    dessinerTexteAjusteAvecEllipse(ctx, shopName, textStartX, headerTopY + 42, 430, 34, 22, 'bold ', 'Georgia, serif, Inter');
 
     ctx.fillStyle = texteSecondaire;
     ctx.font = '20px sans-serif, Inter';
