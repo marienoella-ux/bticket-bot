@@ -2770,6 +2770,29 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     return await envoyerTexte(phone, MESSAGE_BIENVENUE_PRENOM, phoneId);
   }
 
+  // Nouveau prénom / nouvelle boutique saisis depuis PROFIL — vérifiés avant tout raccourci de commande
+  // générique (logo/langue/menu/aide/...), pour qu'un mot réservé tapé ici soit bien refusé par
+  // validerNouveauProfil plutôt que de faire sortir la conversation de cette étape.
+  if (conv && conv.step === 'EDIT_PROFILE_FIRST_NAME' && text) {
+    const r = validerNouveauProfil(text);
+    if (!r.valide) {
+      return await envoyerTexte(phone, t(user, 'edit_profile_invalid'), phoneId);
+    }
+    await supabase.from('users').update({ first_name: r.valeur }).eq('phone_number', user.phone_number);
+    await supabase.from('conversations').delete().eq('phone_number', phone);
+    return await envoyerTexte(phone, t(user, 'edit_profile_first_name_saved').replace('{valeur}', r.valeur), phoneId);
+  }
+
+  if (conv && conv.step === 'EDIT_PROFILE_SHOP_NAME' && text) {
+    const r = validerNouveauProfil(text);
+    if (!r.valide) {
+      return await envoyerTexte(phone, t(user, r.tropLong ? 'edit_profile_shop_name_too_long' : 'edit_profile_invalid'), phoneId);
+    }
+    await supabase.from('users').update({ shop_name: r.valeur }).eq('phone_number', user.phone_number);
+    await supabase.from('conversations').delete().eq('phone_number', phone);
+    return await envoyerTexte(phone, t(user, 'edit_profile_shop_name_saved').replace('{valeur}', r.valeur), phoneId);
+  }
+
   if (text && text.toLowerCase().trim() === 'logo') {
     await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_LOGO' });
     return await envoyerTexte(phone, t(user, 'logo_request'), phoneId);
@@ -3178,26 +3201,6 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
     return await afficherRecuEbauche(phone, user, conv.data.items, text.trim(), phoneId);
   }
 
-  // Nouveau prénom / nouvelle boutique saisis depuis PROFIL
-  if (conv && conv.step === 'EDIT_PROFILE_FIRST_NAME' && text) {
-    const r = validerNouveauProfil(text);
-    if (!r.valide) {
-      return await envoyerTexte(phone, t(user, 'edit_profile_invalid'), phoneId);
-    }
-    await supabase.from('users').update({ first_name: r.valeur }).eq('phone_number', user.phone_number);
-    await supabase.from('conversations').delete().eq('phone_number', phone);
-    return await envoyerTexte(phone, t(user, 'edit_profile_first_name_saved').replace('{valeur}', r.valeur), phoneId);
-  }
-
-  if (conv && conv.step === 'EDIT_PROFILE_SHOP_NAME' && text) {
-    const r = validerNouveauProfil(text);
-    if (!r.valide) {
-      return await envoyerTexte(phone, t(user, r.tropLong ? 'edit_profile_shop_name_too_long' : 'edit_profile_invalid'), phoneId);
-    }
-    await supabase.from('users').update({ shop_name: r.valeur }).eq('phone_number', user.phone_number);
-    await supabase.from('conversations').delete().eq('phone_number', phone);
-    return await envoyerTexte(phone, t(user, 'edit_profile_shop_name_saved').replace('{valeur}', r.valeur), phoneId);
-  }
     // ------------------------------------------
   // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER/SKIP sort de l'étape, sinon on attend une photo
   // ------------------------------------------
