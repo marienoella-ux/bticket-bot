@@ -931,6 +931,144 @@ async function executerCreditsMensuels(currentMonth, phones, phoneId) {
   }
 }
 
+// Lit toutes les lignes d'une requête Supabase par tranches de 1000 (l'API s'arrête silencieusement à 1000
+// lignes au-delà, sans erreur) — construireRequete(from, to) reçoit les deux bornes et doit y ajouter .range().
+async function lireToutesLesLignes(construireRequete) {
+  const TAILLE_PAGE = 1000;
+  let toutes = [];
+  let offset = 0;
+  while (true) {
+    const { data, error } = await construireRequete(offset, offset + TAILLE_PAGE - 1);
+    if (error) {
+      console.error("Erreur lireToutesLesLignes:", error);
+      break;
+    }
+    toutes = toutes.concat(data || []);
+    if (!data || data.length < TAILLE_PAGE) break;
+    offset += TAILLE_PAGE;
+  }
+  return toutes;
+}
+
+// Statistiques de parrainage (PARRAINAGES, et la ligne "Parrainage" de RAPPORT). Rien de nouveau en base :
+// tout vient de users.referred_by, users.referral_rewarded et users.created_at.
+//
+// Règle de comptage (ne pas casser sans y repenser) : un filleul bloqué après avoir été récompensé sort de
+// "filleuls inscrits"/"en attente" (comptes bloqués exclus des totaux, comme pour vendeursAZero dans RAPPORT),
+// mais reste compté dans "reçus offerts" — le bonus a déjà été versé au moment de la récompense et reste dû
+// même si le compte est bloqué ensuite. "reçus offerts" porte donc sur TOUS les filleuls récompensés, bloqués
+// ou non, tandis que "filleuls inscrits"/"en attente" ne portent que sur les filleuls non bloqués.
+async function calculerStatsParrainage() {
+  const tousLesUsers = await lireToutesLesLignes((from, to) =>
+    supabase
+      .from('users')
+      .select('phone_number, shop_name, referred_by, referral_rewarded, is_approved, created_at')
+      .order('phone_number', { ascending: true })
+      .range(from, to)
+  );
+
+  const usersByPhone = new Map(tousLesUsers.map(u => [u.phone_number, u]));
+  const tousLesFilleuls = tousLesUsers.filter(u => u.referred_by);
+  const filleulsActifs = tousLesFilleuls.filter(u => u.is_approved);
+
+  const filleulsInscrits = filleulsActifs.length;
+  const recompensesActifs = filleulsActifs.filter(u => u.referral_rewarded).length;
+  const enAttente = filleulsInscrits - recompensesActifs;
+  const recompensesTotal = tousLesFilleuls.filter(u => u.referral_rewarded).length;
+  const recusOfferts = recompensesTotal * (REFERRAL_BONUS_PARRAIN + REFERRAL_BONUS_FILLEUL);
+
+  // Boutique du parrain à afficher : jamais "undefined" — numéro masqué si le parrain n'existe plus
+  // (referred_by orphelin) ou s'il est bloqué.
+  function nomParrain(referredBy) {
+    const parrain = usersByPhone.get(referredBy);
+    if (parrain && parrain.is_approved && parrain.shop_name) return parrain.shop_name;
+    return masquerNumeroPawaPay(referredBy);
+  }
+
+  const parParrain = {};
+  filleulsActifs.forEach(f => {
+    if (!parParrain[f.referred_by]) parParrain[f.referred_by] = { phone: f.referred_by, total: 0, recompenses: 0 };
+    parParrain[f.referred_by].total += 1;
+    if (f.referral_rewarded) parParrain[f.referred_by].recompenses += 1;
+  });
+  const top5Parrains = Object.values(parParrain)
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 5)
+    .map(p => ({ nom: nomParrain(p.phone), numero: masquerNumeroPawaPay(p.phone), total: p.total, recompenses: p.recompenses }));
+
+  const derniersFilleuls = filleulsActifs
+    .slice()
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+    .slice(0, 8)
+    .map(f => ({
+      date: new Date(f.created_at).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }),
+      boutiqueParrain: nomParrain(f.referred_by),
+      statut: f.referral_rewarded ? 'récompensé' : 'en attente'
+    }));
+
+  // Cohorte hebdomadaire (utilisée par la ligne "Parrainage" de RAPPORT) : mêmes règles que ci-dessus,
+  // bornées aux 7 derniers jours.
+  const depuis7j = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  const filleulsSemaineActifs = filleulsActifs.filter(f => new Date(f.created_at) >= depuis7j);
+  const filleulsSemaineTous = tousLesFilleuls.filter(f => new Date(f.created_at) >= depuis7j);
+  const nouveauxFilleulsSemaine = filleulsSemaineActifs.length;
+  const recompensesSemaineActifs = filleulsSemaineActifs.filter(f => f.referral_rewarded).length;
+  const recompensesSemaineTotal = filleulsSemaineTous.filter(f => f.referral_rewarded).length;
+  const recusOffertsSemaine = recompensesSemaineTotal * (REFERRAL_BONUS_PARRAIN + REFERRAL_BONUS_FILLEUL);
+
+  // Signal d'alerte : parrain ayant plus de 5 filleuls inscrits sur les 7 derniers jours.
+  const comptesRecents = {};
+  filleulsSemaineActifs.forEach(f => {
+    comptesRecents[f.referred_by] = (comptesRecents[f.referred_by] || 0) + 1;
+  });
+  const aSurveiller = Object.entries(comptesRecents)
+    .filter(([, n]) => n > 5)
+    .map(([phone]) => ({ nom: nomParrain(phone), numero: masquerNumeroPawaPay(phone) }));
+
+  return {
+    filleulsInscrits, recompensesActifs, enAttente, recusOfferts,
+    top5Parrains, derniersFilleuls, aSurveiller,
+    nouveauxFilleulsSemaine, recompensesSemaineActifs, recusOffertsSemaine
+  };
+}
+
+// Construit le message PARRAINAGES ; limiteDerniersFilleuls permet de raccourcir la liste des derniers
+// filleuls (seule section tronquée si le message dépasse 1024 caractères, voir l'appel dans PARRAINAGES).
+function construireMessageParrainages(stats, limiteDerniersFilleuls) {
+  let msg =
+    `*PARRAINAGE*\n\n` +
+    `Filleuls inscrits : ${stats.filleulsInscrits}\n` +
+    `Récompensés : ${stats.recompensesActifs}\n` +
+    `En attente du 1er reçu : ${stats.enAttente}\n` +
+    `Reçus offerts : ${stats.recusOfferts}\n`;
+
+  if (stats.aSurveiller.length > 0) {
+    msg += `\n*À surveiller* (plus de 5 filleuls en 7 jours)\n`;
+    msg += stats.aSurveiller
+      .map(p => `- ${p.nom} (${p.numero})`)
+      .join('\n');
+    msg += `\n`;
+  }
+
+  if (stats.top5Parrains.length > 0) {
+    msg += `\n*Top 5 parrains*\n`;
+    msg += stats.top5Parrains
+      .map(p => `- ${p.nom} (${p.numero}) : ${p.total} filleul(s), dont ${p.recompenses} récompensé(s)`)
+      .join('\n');
+    msg += `\n`;
+  }
+
+  const derniers = stats.derniersFilleuls.slice(0, limiteDerniersFilleuls);
+  if (derniers.length > 0) {
+    msg += `\n*Derniers filleuls*\n`;
+    msg += derniers
+      .map(f => `- ${f.date} · ${f.boutiqueParrain} · ${f.statut}`)
+      .join('\n');
+  }
+
+  return msg;
+}
+
 // 4. Demander le nom du client
 async function envoyerDemandeClient(phone, user, conv, phoneId) {
   try {
@@ -2436,7 +2574,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `- *CREDITS* : distribuer les 15 reçus gratuits du mois\n` +
         `- *RECHARGE <numéro> <quota>* : ajouter des reçus\n` +
         `- *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : suspendre ou réactiver\n` +
-        `- *RAPPORT* : rapport hebdomadaire`;
+        `- *RAPPORT* : rapport hebdomadaire\n` +
+        `- *PARRAINAGES* : vue d'ensemble du parrainage`;
 
       return await envoyerTexte(phone, adminMsg, phoneId);
     }
@@ -2497,6 +2636,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         .map(pack => `- ${pack} reçus : ${parPack[pack]}`)
         .join('\n');
 
+      const statsParrainage = await calculerStatsParrainage();
+
       const rapportMsg =
         `RAPPORT HEBDOMADAIRE (7 derniers jours)\n\n` +
         `1. Nouveaux inscrits : ${nouveauxInscrits || 0}\n` +
@@ -2506,9 +2647,26 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `5. Recharges pawaPay payées : ${(rechargesSemaine || []).length} pour ${montantTotal.toLocaleString('fr-FR')} FCFA` +
         (repartition ? `\n${repartition}` : '') + `\n` +
         `   Recharges manuelles validées : ${(rechargesManuellesSemaine || []).length} pour ${montantManuel.toLocaleString('fr-FR')} FCFA\n` +
-        `   Vendeurs distincts ayant payé : ${vendeursPayeurs.size}`;
+        `   Vendeurs distincts ayant payé : ${vendeursPayeurs.size}\n` +
+        `6. Parrainage : ${statsParrainage.nouveauxFilleulsSemaine} nouveau(x) filleul(s), ${statsParrainage.recompensesSemaineActifs} récompensé(s), ${statsParrainage.recusOffertsSemaine} reçus offerts`;
 
       return await envoyerTexte(phone, rapportMsg, phoneId);
+    }
+
+    if (textUpper === 'PARRAINAGES') {
+      const stats = await calculerStatsParrainage();
+
+      // Limite volontaire de 1024 caractères : si dépassée, on réduit la liste des derniers filleuls
+      // (la section la plus compressible, sans perte d'information sur les totaux ni le top 5) jusqu'à
+      // tenir dans la limite, au besoin jusqu'à la supprimer entièrement.
+      let limiteDerniersFilleuls = stats.derniersFilleuls.length;
+      let msg = construireMessageParrainages(stats, limiteDerniersFilleuls);
+      while (msg.length > 1024 && limiteDerniersFilleuls > 0) {
+        limiteDerniersFilleuls -= 1;
+        msg = construireMessageParrainages(stats, limiteDerniersFilleuls);
+      }
+
+      return await envoyerTexte(phone, msg, phoneId);
     }
 
     if (textUpper === 'CREDITS') {
