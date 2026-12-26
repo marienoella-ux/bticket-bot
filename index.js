@@ -3017,16 +3017,20 @@ function carteDessinerMiniRecu(shopName, initiales, lang, largeur) {
 
   // Léger dégradé qui estompe le bas de la feuille (vers transparent) : le reçu est placé derrière le
   // ticket (voir genererImageCarteBienvenue) et dépasse parfois légèrement sur ses côtés à cause de
-  // l'inclinaison — ce fondu évite une coupure nette du papier blanc là où il n'est pas couvert.
-  const hauteurDegrade = S(70);
-  const degrade = ctx.createLinearGradient(0, hauteur - hauteurDegrade, 0, hauteur);
-  degrade.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  degrade.addColorStop(1, 'rgba(0, 0, 0, 1)');
-  ctx.save();
-  ctx.globalCompositeOperation = 'destination-out';
-  ctx.fillStyle = degrade;
-  ctx.fillRect(0, hauteur - hauteurDegrade, largeur, hauteurDegrade);
-  ctx.restore();
+  // l'inclinaison — ce fondu évite une coupure nette du papier blanc là où il n'est pas couvert. Ne
+  // commence jamais avant S(366) (bas de l'encadré "MONTANT TOTAL RÉGLÉ") : le montant doit rester net,
+  // jamais même légèrement assombri par le fondu.
+  const degradeDebut = S(366);
+  if (degradeDebut < hauteur) {
+    const degrade = ctx.createLinearGradient(0, degradeDebut, 0, hauteur);
+    degrade.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    degrade.addColorStop(1, 'rgba(0, 0, 0, 1)');
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = degrade;
+    ctx.fillRect(0, degradeDebut, largeur, hauteur - degradeDebut);
+    ctx.restore();
+  }
 
   return canvas;
 }
@@ -3222,9 +3226,13 @@ async function genererImageCarteBienvenue(shopName, qrData, lang, format) {
     if (carteContenuOffsetMiniRecu(largeurRecu) <= disponible || tailleTitre <= 52) break;
     tailleTitre -= 2;
   }
-  // Au plus bas possible (contenu à MARGE_CONTENU_TICKET du ticket) sans jamais remonter au-dessus du
-  // sous-titre, même si le titre a fini par toucher son plancher sans que ça suffise tout à fait.
-  const receiptTop = Math.max(y, (by - MARGE_CONTENU_TICKET) - carteContenuOffsetMiniRecu(largeurRecu));
+  // Position : un écart naturel de 48px sous le sous-titre quand il y a de la place (le reçu remonte,
+  // moins de recouvrement avec le ticket — typiquement le cas en statut) ; sinon, le plus bas possible en
+  // respectant MARGE_CONTENU_TICKET (recouvrement réduit au minimum légal — typiquement le cas en post,
+  // où l'échelle réduit déjà vers 0,9 dans la boucle ci-dessus avant d'en arriver là). Jamais au-dessus du
+  // sous-titre.
+  const receiptTopMax = (by - MARGE_CONTENU_TICKET) - carteContenuOffsetMiniRecu(largeurRecu);
+  const receiptTop = Math.max(y, Math.min(y + 48, receiptTopMax));
 
   ctx.font = `bold ${tailleTitre}px Fraunces`;
   ctx.fillStyle = CARTE_VERT_FONCE;
