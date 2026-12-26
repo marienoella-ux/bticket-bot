@@ -2864,12 +2864,19 @@ function carteDessinerLogoMarque(ctx, x, y) {
   ctx.textBaseline = 'alphabetic';
 }
 
+// Hauteur du mini-reçu pour une largeur donnée : le cadre "MONTANT TOTAL RÉGLÉ" se termine à 366 (unité
+// de référence 560px, voir S() ci-dessous) + ~40px de marge basse — on raccourcit la feuille elle-même
+// (moins de blanc vide en dessous), pas son contenu, qui reste à la même échelle.
+function carteHauteurMiniRecu(largeur) {
+  return Math.round(largeur * (406 / 560));
+}
+
 // Mini reçu B-Ticket (voir receipt() du script de référence) : carré initiales, bandeau ambre, pastille
 // PAYÉ, un article, total encadré. Pas de logo vendeur ici (exemple générique, cf. LISEZ-MOI : reçu
 // d'illustration fixe sauf boutique/initiales).
 function carteDessinerMiniRecu(shopName, initiales, lang, largeur) {
   const fr = lang !== 'en';
-  const hauteur = Math.round(largeur * 0.78);
+  const hauteur = carteHauteurMiniRecu(largeur);
   const canvas = createCanvas(largeur, hauteur);
   const ctx = canvas.getContext('2d');
   const s = largeur / 560;
@@ -3147,42 +3154,84 @@ async function genererImageCarteBienvenue(shopName, qrData, lang, format) {
   const y0 = haut + 160 + (estStatut ? 110 : 0);
   const titre = genererTitreCarteBienvenue(shopName, lang);
   const maxLignesTitre = estStatut ? 4 : 3;
-  const tailleTitre = carteChoisirTaillePolice(ctx, titre, largeur - 140, maxLignesTitre, estStatut ? 96 : 84, 52);
+  const tailleTitreIdeale = carteChoisirTaillePolice(ctx, titre, largeur - 140, maxLignesTitre, estStatut ? 96 : 84, 52);
+
+  // Mesure (sans rien dessiner) où se termine le sous-titre pour une taille de titre donnée — sert à la
+  // boucle ci-dessous, qui ne réduit le titre qu'en dernier recours.
+  function mesurerFinSousTitre(taille) {
+    ctx.font = `bold ${taille}px Fraunces`;
+    const nbLignesTitre = carteWrap(ctx, titre, largeur - 140).length;
+    let yy = y0 + nbLignesTitre * Math.round(taille * 1.04);
+    ctx.font = 'italic 52px Fraunces';
+    const nbLignesSousTitre = carteWrap(ctx, texte.sousTitre, largeur - 160).length;
+    return yy + 10 + nbLignesSousTitre * Math.round(52 * 1.12);
+  }
+
+  const initiales = deriverInitialesCarteBienvenue(shopName);
+  const angleRecu = 5 * Math.PI / 180;
+  const hauteurPivoteeRecu = (l) => l * Math.sin(angleRecu) + carteHauteurMiniRecu(l) * Math.cos(angleRecu);
+  const LARGEUR_RECU_DEFAUT = 600; // échelle 1,0
+  const LARGEUR_RECU_MIN = Math.round(LARGEUR_RECU_DEFAUT * 0.85); // échelle 0,85 : jamais en dessous
+  const MARGE_RECU_MIN = 40;
+  const BH_DEFAUT = 290;
+  const BH_MIN = 260; // réduction "légère" du ticket (format post) ; en dessous le QR (230px) ne tiendrait plus
+
+  // Ordre des leviers, dans cet ordre précis (jamais l'inverse) : le reçu garde sa taille et sa position
+  // par défaut ; en format post, si ça ne tient pas, le ticket cède un peu avant de toucher au reçu ; le
+  // reçu ne rétrécit qu'ensuite, et jamais sous 0,85 ; le titre ne rétrécit qu'en tout dernier recours.
+  let tailleTitre = tailleTitreIdeale;
+  let y, by, bh, largeurRecu, ry;
+  for (let tentative = 0; tentative < 25; tentative++) {
+    y = mesurerFinSousTitre(tailleTitre);
+    bh = BH_DEFAUT;
+    by = hauteur - bas - bh - 40;
+    largeurRecu = LARGEUR_RECU_DEFAUT;
+
+    if (estStatut) {
+      // Centré dans l'espace libre entre le sous-titre et le ticket (comportement déjà en place).
+      if (hauteurPivoteeRecu(largeurRecu) + 2 * MARGE_RECU_MIN > (by - y)) {
+        while (largeurRecu > LARGEUR_RECU_MIN && hauteurPivoteeRecu(largeurRecu) + 2 * MARGE_RECU_MIN > (by - y)) {
+          largeurRecu -= 5;
+        }
+      }
+      const hp = hauteurPivoteeRecu(largeurRecu);
+      const espaceLibre = Math.max(0, (by - y) - hp);
+      ry = y + espaceLibre / 2;
+      if (hp + 2 * MARGE_RECU_MIN <= (by - y) || tailleTitre <= 52) break;
+    } else {
+      // Format post : collé sous le sous-titre à un écart fixe, jamais centré dans l'espace libre.
+      ry = y + 48;
+      let hp = hauteurPivoteeRecu(largeurRecu);
+      if (ry + hp + MARGE_RECU_MIN > by) {
+        bh = Math.max(BH_MIN, BH_DEFAUT - ((ry + hp + MARGE_RECU_MIN) - by));
+        by = hauteur - bas - bh - 40;
+      }
+      if (ry + hp + MARGE_RECU_MIN > by) {
+        while (largeurRecu > LARGEUR_RECU_MIN && ry + hauteurPivoteeRecu(largeurRecu) + MARGE_RECU_MIN > by) {
+          largeurRecu -= 5;
+        }
+        hp = hauteurPivoteeRecu(largeurRecu);
+      }
+      if (ry + hp + MARGE_RECU_MIN <= by || tailleTitre <= 52) break;
+    }
+    tailleTitre -= 2;
+  }
+
   ctx.font = `bold ${tailleTitre}px Fraunces`;
   ctx.fillStyle = CARTE_VERT_FONCE;
-  let y = carteDessinerTexteMultiligne(ctx, titre, 70, y0, largeur - 140, Math.round(tailleTitre * 1.04));
-
+  let yDessin = carteDessinerTexteMultiligne(ctx, titre, 70, y0, largeur - 140, Math.round(tailleTitre * 1.04));
   ctx.font = 'italic 52px Fraunces';
   ctx.fillStyle = CARTE_ENCRE;
-  y = carteDessinerTexteMultiligne(ctx, texte.sousTitre, 70, y + 10, largeur - 160, Math.round(52 * 1.12));
+  carteDessinerTexteMultiligne(ctx, texte.sousTitre, 70, yDessin + 10, largeur - 160, Math.round(52 * 1.12));
 
-  // Le mini-reçu garde au moins 40px d'écart avec le sous-titre ET avec le ticket vert (même marge des
-  // deux côtés : le réduire pour tenir avec un titre sur 4 lignes revient à centrer dans l'espace
-  // restreint ; un titre court laisse plus de place, qui se répartit alors également des deux côtés —
-  // le reçu se retrouve centré dans l'espace libre, comme demandé). La hauteur pivotée (et non la
-  // hauteur "à plat") est ce qui compte vraiment pour ne jamais effleurer le ticket.
-  const initiales = deriverInitialesCarteBienvenue(shopName);
-  const bh = 290;
-  const by = hauteur - bas - bh - 40;
-  const MARGE_RECU_MIN = 40;
-  const angleRecu = 5 * Math.PI / 180;
-  const hauteurPivoteeRecu = (l) => l * Math.sin(angleRecu) + Math.round(l * 0.78) * Math.cos(angleRecu);
-  let largeurRecu = 600;
-  while (largeurRecu > 300 && hauteurPivoteeRecu(largeurRecu) + 2 * MARGE_RECU_MIN > (by - y)) {
-    largeurRecu -= 10;
-  }
   const recuCanvas = carteDessinerMiniRecu(shopName, initiales, lang, largeurRecu);
-  const hauteurPivotee = hauteurPivoteeRecu(largeurRecu);
-  const espaceLibre = Math.max(0, (by - y) - hauteurPivotee);
-  // Centre du reçu pivoté : son sommet visuel tombe à y + espaceLibre/2, sa base à by - espaceLibre/2 —
-  // la même marge des deux côtés, d'où le centrage dans l'espace libre pour un titre court.
-  const centreYRecu = y + espaceLibre / 2 + hauteurPivotee / 2;
+  const centreYRecu = ry + hauteurPivoteeRecu(largeurRecu) / 2;
   ctx.save();
   ctx.translate(largeur - 40 - recuCanvas.width / 2, centreYRecu);
-  ctx.rotate(-angleRecu);
+  ctx.rotate(angleRecu); // sens horaire (le bord haut descend vers la droite, comme la référence)
   ctx.shadowColor = 'rgba(0, 30, 26, 0.35)';
   ctx.shadowBlur = 24;
-  ctx.shadowOffsetY = 10;
+  ctx.shadowOffsetY = 18;
   ctx.drawImage(recuCanvas, -recuCanvas.width / 2, -recuCanvas.height / 2);
   ctx.restore();
 
