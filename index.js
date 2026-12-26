@@ -3289,6 +3289,16 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
       }
     }
 
+    if (interactiveId === 'confirm_carte_bienvenue') {
+      const { data: adminConv } = await supabase.from('conversations').select('*').eq('phone_number', phone).single();
+      if (adminConv && adminConv.step === 'CONFIRM_CARTE_BIENVENUE') {
+        const { phones } = adminConv.data;
+        await supabase.from('conversations').delete().eq('phone_number', phone);
+        const envoyees = await executerEnvoiCartesBienvenue(phones, phoneId);
+        return await envoyerTexte(phone, `${envoyees} carte(s) de bienvenue envoyée(s) sur ${phones.length} vendeur(s) ciblé(s).`, phoneId);
+      }
+    }
+
     if (interactiveId === 'confirm_recharge') {
       const { data: adminConv } = await supabase.from('conversations').select('*').eq('phone_number', phone).single();
       if (adminConv && adminConv.step === 'CONFIRM_RECHARGE') {
@@ -3324,7 +3334,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `- *RECHARGE <numéro> <quota>* : ajouter des reçus\n` +
         `- *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : suspendre ou réactiver\n` +
         `- *RAPPORT* : rapport hebdomadaire\n` +
-        `- *PARRAINAGES* : vue d'ensemble du parrainage`;
+        `- *PARRAINAGES* : vue d'ensemble du parrainage\n` +
+        `- *CARTE* : envoyer la carte de bienvenue aux vendeurs qui ne l'ont pas encore reçue`;
 
       return await envoyerTexte(phone, adminMsg, phoneId);
     }
@@ -3446,6 +3457,31 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
   );
 }
+
+    if (textUpper === 'CARTE') {
+      const { count, phones } = await previsualiserCarteBienvenue();
+      if (count === 0) {
+        return await envoyerTexte(phone, "Tous les vendeurs actifs ont déjà reçu leur carte de bienvenue.", phoneId);
+      }
+      await supabase.from('conversations').upsert({
+        phone_number: phone,
+        step: 'CONFIRM_CARTE_BIENVENUE',
+        data: { phones }
+      });
+      return await axios.post(
+        `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+        {
+          messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+          type: 'interactive',
+          interactive: {
+            type: 'button',
+            body: { text: `*Carte de bienvenue*\n${count} vendeur(s) vont la recevoir (envoi un par un, ça peut prendre un moment).` },
+            action: { buttons: [{ type: 'reply', reply: { id: 'confirm_carte_bienvenue', title: `Envoyer aux ${count}` } }] }
+          }
+        },
+        { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+      );
+    }
 
     if (textUpper === 'ATTENTE') {
       return await envoyerListeAttente(phone, phoneId);
