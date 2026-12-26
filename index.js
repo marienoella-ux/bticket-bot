@@ -2718,6 +2718,9 @@ const CARTE_ENCRE = '#0F2622';
 
 const CARTE_LARGEUR = 1080;
 const CARTE_FORMATS = { statut: 1920, post: 1350 };
+// Format envoyé automatiquement après l'inscription et par la commande CARTE (retouche : post par défaut,
+// statut reste disponible dans le code pour qui voudrait l'utiliser ailleurs).
+const CARTE_FORMAT_DEFAUT = 'post';
 
 const CARTE_TEXTES = {
   fr: { accroche: "C'EST OFFICIEL", sousTitre: "Tu paies, tu reçois ta preuve.", etiquetteQr: "TU VENDS AUSSI ?", appelAction: "Scanne et commence avec 15 reçus offerts" },
@@ -3175,10 +3178,10 @@ async function genererImageCarteBienvenue(shopName, qrData, lang, format) {
   return { buffer: canvas.toBuffer('image/jpeg', 88), mimeType: 'image/jpeg' };
 }
 
-// Point d'entrée : génère la carte (format statut, recommandé pour le statut WhatsApp — voir LISEZ-MOI)
-// et l'envoie via envoyerNotificationFiable (message libre + image si la fenêtre de 24h est ouverte,
-// modèle Meta avec image en en-tête sinon). N'écrit welcome_card_sent_at qu'après un envoi réussi, et ne
-// renvoie jamais la carte à un compte qui l'a déjà reçue (précision #2 et #4).
+// Point d'entrée : génère la carte (format CARTE_FORMAT_DEFAUT) et l'envoie via envoyerNotificationFiable
+// (message libre + image si la fenêtre de 24h est ouverte, modèle Meta avec image en en-tête sinon).
+// N'écrit welcome_card_sent_at qu'après un envoi réussi, et ne renvoie jamais la carte à un compte qui
+// l'a déjà reçue (précision #2 et #4).
 //
 // Non bloquant par construction (try/catch interne) : un échec (police manquante, Meta indisponible) ne
 // doit jamais empêcher le vendeur de recevoir son message de bienvenue et son menu habituels.
@@ -3188,7 +3191,7 @@ async function envoyerCarteBienvenue(phone, user, phoneId) {
 
     const lang = user.language === 'en' ? 'en' : 'fr';
     const qrData = BOT_WHATSAPP_NUMBER ? `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${user.phone_number}` : null;
-    const { buffer, mimeType } = await genererImageCarteBienvenue(user.shop_name, qrData, lang, 'statut');
+    const { buffer, mimeType } = await genererImageCarteBienvenue(user.shop_name, qrData, lang, CARTE_FORMAT_DEFAUT);
 
     const mediaRes = await uploaderMediaWhatsApp(buffer, mimeType, phoneId);
     if (!mediaRes || !mediaRes.data || !mediaRes.data.id) {
