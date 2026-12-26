@@ -233,7 +233,7 @@ const translations = {
     referral_welcome_bonus: "*Bonus de bienvenue* : +{bonus} reçus offerts grâce à ton parrain. 🎉\nTu as maintenant *{solde}*.",
     admin_nouveau_vendeur: "*Nouveau vendeur*\n{boutique}\n{numero}{parraine}",
     monthly_credit_notification: "Ton crédit gratuit du mois est arrivé, {name}. +{quota} reçus offerts : tu as maintenant *{total} reçus*. Bonne vente !",
-    welcome_card_caption: "🎉 Bienvenue {name} ! Ta carte B-Ticket est prête.\n\nMets-la dans ton statut WhatsApp : tes clients verront que chez toi, chaque achat a son reçu. Et chaque vendeur qui s'inscrit avec ton QR code te fait gagner {bonusParrain} reçus dès son premier reçu.\n\nColle ce lien dans la légende de ton statut :\n{lien}\n\nBesoin d'aide ? Écris-nous : https://wa.me/237692309828",
+    welcome_card_caption: "{boutique} est sur B-Ticket : chaque achat a son reçu. 🧾 Rejoins-nous et démarre avec {quota} reçus offerts : {lien}",
 
     logo_save_error: "Je n'ai pas pu enregistrer ton logo. Réessaie.",
     logo_fetch_error: "Je n'ai pas pu récupérer ton image. Réessaie.",
@@ -387,7 +387,7 @@ const translations = {
     referral_bonus_parrain: "*{boutique}* joined B-Ticket thanks to you. 🎉\n+{bonus} free receipts: you now have *{total} receipts*.\nWe're in this together.",
     referral_welcome_bonus: "*Welcome bonus*: +{bonus} free receipts thanks to your referrer. 🎉\nYou now have *{solde}*.",
     monthly_credit_notification: "Your free monthly credit has arrived, {name}. +{quota} free receipts: you now have *{total} receipts*. Happy selling!",
-    welcome_card_caption: "🎉 Welcome {name}! Your B-Ticket card is ready.\n\nPut it in your WhatsApp status: your customers will see that at your shop, every purchase gets a receipt. And every seller who signs up with your QR code earns you {bonusParrain} receipts as soon as they make their first receipt.\n\nPaste this link in your status caption:\n{lien}\n\nNeed help? Write to us: https://wa.me/237692309828",
+    welcome_card_caption: "{boutique} is on B-Ticket: every purchase gets a receipt. 🧾 Join us and start with {quota} free receipts: {lien}",
 
     logo_save_error: "I couldn't save your logo. Try again.",
     logo_fetch_error: "I couldn't retrieve your image. Try again.",
@@ -3222,8 +3222,9 @@ async function genererEtEnvoyerCarteBienvenue(phone, destinataireUser, phoneId) 
   return await envoyerNotificationFiable(phone, destinataireUser, {
     cleTexte: 'welcome_card_caption',
     remplacements: [
-      ['{lien}', lienParrainage],
-      ['{bonusParrain}', REFERRAL_BONUS_PARRAIN]
+      ['{boutique}', destinataireUser.shop_name || ''],
+      ['{quota}', QUOTA_DEFAUT_APPROBATION],
+      ['{lien}', lienParrainage]
     ],
     nomModele: TEMPLATE_CARTE_BIENVENUE,
     parametresModele: [destinataireUser.first_name || destinataireUser.shop_name || '', lienParrainage, REFERRAL_BONUS_PARRAIN],
