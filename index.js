@@ -2019,7 +2019,7 @@ async function approuverVendeur(targetPhone, baseQuota, phoneId) {
 // Crée le compte vendeur, l'approuve immédiatement (approuverVendeur) et notifie ADMIN_PHONE.
 // Utilisée à la fin normale de l'onboarding (ONBOARDING_SHOP_NAME) et pour finaliser une conversation
 // restée sur une ancienne étape d'onboarding supprimée (ONBOARDING_CATALOG, ONBOARDING_LOGO).
-async function finaliserInscriptionVendeur(phone, firstName, shopName, referredBy, phoneId, language) {
+async function finaliserInscriptionVendeur(phone, firstName, shopName, referredBy, phoneId, language, adSourceId) {
   await supabase.from('users').insert([{
     phone_number: phone,
     first_name: firstName,
@@ -2028,7 +2028,8 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
     is_approved: false,
     receipt_quota: 0,
     referred_by: referredBy || null,
-    language: language || 'fr'
+    language: language || 'fr',
+    ad_source_id: adSourceId || null
   }]);
   await supabase.from('conversations').delete().eq('phone_number', phone);
 
@@ -2583,7 +2584,11 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 // ROUTER DE CONVERSATION ET GESTION DU BOT
 // ==========================================
 
-async function traiterMessageEntrant(phone, text, interactiveId, phoneId, imageId) {
+async function traiterMessageEntrant(phone, text, interactiveId, phoneId, imageId, referral) {
+  // Identifiant de la pub Click-to-WhatsApp à l'origine du premier message (jamais pour un post organique,
+  // source_type === 'post') — capturé seulement au tout début de l'inscription (voir plus bas).
+  const adSourceId = (referral && referral.source_type === 'ad' && referral.source_id) ? referral.source_id : null;
+
   const textUpper = text ? text.toUpperCase().trim() : '';
 
   // ------------------------------------------
@@ -2875,7 +2880,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     await supabase.from('conversations').upsert({
       phone_number: phone,
       step: 'ONBOARDING_FIRST_NAME',
-      data: { referred_by: parrainMatch[1] }
+      data: { referred_by: parrainMatch[1], ad_source_id: adSourceId }
     });
     return await envoyerTexte(phone, MESSAGE_BIENVENUE_PRENOM, phoneId);
   }
@@ -2905,7 +2910,11 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
 
   if (!user) {
     if (!conv) {
-      await supabase.from('conversations').upsert({ phone_number: phone, step: 'ONBOARDING_FIRST_NAME' });
+      await supabase.from('conversations').upsert({
+        phone_number: phone,
+        step: 'ONBOARDING_FIRST_NAME',
+        data: { ad_source_id: adSourceId }
+      });
       return await envoyerTexte(phone, MESSAGE_BIENVENUE_PRENOM, phoneId);
     }
 
@@ -2932,7 +2941,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     }
 
     if (conv.step === 'ONBOARDING_SHOP_NAME') {
-      await finaliserInscriptionVendeur(phone, conv.data.first_name, text.trim(), conv.data.referred_by, phoneId, conv.data.language);
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, text.trim(), conv.data.referred_by, phoneId, conv.data.language, conv.data.ad_source_id);
       return;
     }
 
@@ -2940,7 +2949,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     // ONBOARDING_LOGO) : prénom et boutique étaient déjà connus à ce stade, on finalise directement
     // au lieu de perdre cette saisie en relançant depuis zéro.
     if ((conv.step === 'ONBOARDING_CATALOG' || conv.step === 'ONBOARDING_LOGO') && conv.data && conv.data.first_name && conv.data.shop_name) {
-      await finaliserInscriptionVendeur(phone, conv.data.first_name, conv.data.shop_name, conv.data.referred_by, phoneId, conv.data.language);
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, conv.data.shop_name, conv.data.referred_by, phoneId, conv.data.language, conv.data.ad_source_id);
       return;
     }
 
@@ -3682,7 +3691,11 @@ app.post('/webhook', verifierSignatureMeta, (req, res) => {
         imageId = message.document.id;
       }
 
-      traiterMessageEntrant(phone, text, interactiveId, phoneId, imageId).catch(err => {
+      // Présent uniquement sur le tout premier message d'une conversation ouverte depuis une publicité
+      // Click-to-WhatsApp (ou un post organique, exclu ci-dessous) : source_id est l'identifiant de la pub.
+      const referral = message.referral || null;
+
+      traiterMessageEntrant(phone, text, interactiveId, phoneId, imageId, referral).catch(err => {
         console.error("❌ Erreur traitement message entrant:", err);
       });
     }
