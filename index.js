@@ -637,9 +637,12 @@ async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, bouto
 //   boutonLibreTitre  — libellé du bouton côté message libre, optionnel (ignoré si boutonPayload absent)
 //   imageMediaId      — id média Meta déjà téléversé (uploaderMediaWhatsApp) : image+légende en message
 //                        libre, en-tête image du modèle sinon. Optionnel (carte de bienvenue).
+//   forcerLibre       — ignore la vérification de la fenêtre de 24h et envoie toujours en message libre.
+//                        Réservé aux appels où l'appelant sait avec certitude que le destinataire vient
+//                        d'écrire (ex. juste après son inscription) — jamais pour un envoi différé/en masse.
 async function envoyerNotificationFiable(phoneDestinataire, destinataireUser, options, phoneId) {
   const lang = (destinataireUser && destinataireUser.language === 'en') ? 'en' : 'fr';
-  const { cleTexte, remplacements, nomModele, parametresModele, boutonPayload, boutonLibreTitre, imageMediaId } = options;
+  const { cleTexte, remplacements, nomModele, parametresModele, boutonPayload, boutonLibreTitre, imageMediaId, forcerLibre } = options;
 
   let texte = t(destinataireUser, cleTexte);
   (remplacements || []).forEach(([cle, valeur]) => { texte = texte.replace(cle, valeur); });
@@ -654,7 +657,7 @@ async function envoyerNotificationFiable(phoneDestinataire, destinataireUser, op
   };
 
   let dansLaFenetre = true;
-  if (TEMPLATES_ENABLED) {
+  if (TEMPLATES_ENABLED && !forcerLibre) {
     const { data: destinataire } = await supabase.from('users').select('last_inbound_at').eq('phone_number', phoneDestinataire).single();
     dansLaFenetre = !!(destinataire && destinataire.last_inbound_at &&
       (Date.now() - new Date(destinataire.last_inbound_at).getTime()) < 23 * 60 * 60 * 1000);
@@ -2133,8 +2136,10 @@ async function approuverVendeur(targetPhone, baseQuota, phoneId) {
 
   // Carte de bienvenue (Lot I) : jamais bloquante pour l'inscription (voir précision #2) — envoyerCarteBienvenue
   // a déjà son propre try/catch, celui-ci est une seconde protection si un bug imprévu s'y glissait quand même.
+  // forcerLibre=true : approuverVendeur n'est appelée qu'à l'inscription (seul appel existant), le vendeur
+  // vient donc forcément d'écrire — jamais via le modèle Meta ici, quel que soit TEMPLATES_ENABLED.
   try {
-    await envoyerCarteBienvenue(targetPhone, targetUser, phoneId);
+    await envoyerCarteBienvenue(targetPhone, targetUser, phoneId, true);
   } catch (err) {
     console.error(`[carte_bienvenue] erreur imprévue pour ${masquerNumeroPawaPay(targetPhone)} :`, err.message);
   }
@@ -3280,7 +3285,11 @@ async function genererImageCarteBienvenue(shopName, qrData, lang, format) {
 // Génère et envoie la carte à un destinataire donné, sans jamais toucher welcome_card_sent_at — c'est à
 // l'appelant de gérer ce garde-fou. Partagé par l'envoi réel (envoyerCarteBienvenue, ci-dessous) et par
 // la commande de test CARTE <numéro>, qui ne doit jamais marquer un vrai vendeur comme déjà servi.
-async function genererEtEnvoyerCarteBienvenue(phone, destinataireUser, phoneId) {
+// forcerLibre : à passer uniquement quand l'appelant sait avec certitude que le destinataire vient
+// d'écrire (ex. juste après son inscription — voir envoyerCarteBienvenue depuis approuverVendeur) ;
+// jamais pour l'envoi en masse (CARTE) ni la commande de test CARTE <numéro>, qui doivent pouvoir
+// emprunter le vrai chemin modèle si la fenêtre est réellement fermée.
+async function genererEtEnvoyerCarteBienvenue(phone, destinataireUser, phoneId, forcerLibre) {
   const lang = destinataireUser.language === 'en' ? 'en' : 'fr';
   const qrData = BOT_WHATSAPP_NUMBER ? `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${phone}` : null;
   const { buffer, mimeType } = await genererImageCarteBienvenue(destinataireUser.shop_name, qrData, lang, CARTE_FORMAT_DEFAUT);
@@ -3301,18 +3310,19 @@ async function genererEtEnvoyerCarteBienvenue(phone, destinataireUser, phoneId) 
     ],
     nomModele: TEMPLATE_CARTE_BIENVENUE,
     parametresModele: [destinataireUser.first_name || destinataireUser.shop_name || '', lienParrainage, REFERRAL_BONUS_PARRAIN],
-    imageMediaId: mediaRes.data.id
+    imageMediaId: mediaRes.data.id,
+    forcerLibre
   }, phoneId);
 
   // Second message (bonus/aide/"On est ensemble.") : seulement si l'image est partie en message libre.
   // Hors fenêtre de 24h, envoyerNotificationFiable est passée par le modèle Meta pour l'image — on ne peut
   // pas enchaîner un message libre derrière un modèle quand la fenêtre est fermée (non livrable), et il
   // n'existe pas de modèle approuvé pour ce second texte. Reproduit ici le même test que
-  // envoyerNotificationFiable (TEMPLATES_ENABLED + last_inbound_at) faute d'un moyen de connaître après
-  // coup quel chemin elle a emprunté.
+  // envoyerNotificationFiable (TEMPLATES_ENABLED + last_inbound_at + forcerLibre) faute d'un moyen de
+  // connaître après coup quel chemin elle a emprunté.
   if (succesImage) {
     let dansLaFenetre = true;
-    if (TEMPLATES_ENABLED) {
+    if (TEMPLATES_ENABLED && !forcerLibre) {
       const { data: d } = await supabase.from('users').select('last_inbound_at').eq('phone_number', phone).single();
       dansLaFenetre = !!(d && d.last_inbound_at && (Date.now() - new Date(d.last_inbound_at).getTime()) < 23 * 60 * 60 * 1000);
     }
@@ -3330,10 +3340,10 @@ async function genererEtEnvoyerCarteBienvenue(phone, destinataireUser, phoneId) 
 //
 // Non bloquant par construction (try/catch interne) : un échec (police manquante, Meta indisponible) ne
 // doit jamais empêcher le vendeur de recevoir son message de bienvenue et son menu habituels.
-async function envoyerCarteBienvenue(phone, user, phoneId) {
+async function envoyerCarteBienvenue(phone, user, phoneId, forcerLibre) {
   try {
     if (user.welcome_card_sent_at) return false;
-    const succes = await genererEtEnvoyerCarteBienvenue(phone, user, phoneId);
+    const succes = await genererEtEnvoyerCarteBienvenue(phone, user, phoneId, forcerLibre);
     if (succes) {
       await supabase.from('users').update({ welcome_card_sent_at: new Date().toISOString() }).eq('phone_number', phone);
     }
