@@ -1062,6 +1062,32 @@ async function executerCreditsMensuels(currentMonth, phones, phoneId) {
   }
 }
 
+// Aperçu de la commande CARTE (carte de bienvenue, Lot I) — vendeurs non bloqués qui ne l'ont pas encore
+// reçue. Pagine comme les autres lectures admin (voir lireToutesLesLignes) pour ne jamais s'arrêter
+// silencieusement à 1000 lignes.
+async function previsualiserCarteBienvenue() {
+  const users = await lireToutesLesLignes((from, to) =>
+    supabase.from('users').select('phone_number').eq('is_approved', true).is('welcome_card_sent_at', null).range(from, to)
+  );
+  return { count: users.length, phones: users.map(u => u.phone_number) };
+}
+
+// Envoie la carte de bienvenue en masse (commande CARTE). Une par une, jamais en parallèle (mémoire
+// limitée de Render — précision #4), avec une courte pause entre deux envois ; exclut les comptes
+// bloqués ou déjà envoyés en relisant chaque vendeur juste avant son envoi (évite d'agir sur un état
+// devenu obsolète si l'aperçu date d'un moment plus tôt).
+async function executerEnvoiCartesBienvenue(phones, phoneId) {
+  let envoyees = 0;
+  for (const phone of phones) {
+    const { data: u } = await supabase.from('users').select('*').eq('phone_number', phone).single();
+    if (!u || !u.is_approved || u.welcome_card_sent_at) continue;
+    const ok = await envoyerCarteBienvenue(phone, u, phoneId);
+    if (ok) envoyees += 1;
+    await new Promise(resolve => setTimeout(resolve, 1200));
+  }
+  return envoyees;
+}
+
 // Lit toutes les lignes d'une requête Supabase par tranches de 1000 (l'API s'arrête silencieusement à 1000
 // lignes au-delà, sans erreur) — construireRequete(from, to) reçoit les deux bornes et doit y ajouter .range().
 async function lireToutesLesLignes(construireRequete) {
