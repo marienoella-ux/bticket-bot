@@ -3204,39 +3204,43 @@ async function genererImageCarteBienvenue(shopName, qrData, lang, format) {
   return { buffer: canvas.toBuffer('image/jpeg', 88), mimeType: 'image/jpeg' };
 }
 
-// Point d'entrée : génère la carte (format CARTE_FORMAT_DEFAUT) et l'envoie via envoyerNotificationFiable
-// (message libre + image si la fenêtre de 24h est ouverte, modèle Meta avec image en en-tête sinon).
-// N'écrit welcome_card_sent_at qu'après un envoi réussi, et ne renvoie jamais la carte à un compte qui
-// l'a déjà reçue (précision #2 et #4).
+// Génère et envoie la carte à un destinataire donné, sans jamais toucher welcome_card_sent_at — c'est à
+// l'appelant de gérer ce garde-fou. Partagé par l'envoi réel (envoyerCarteBienvenue, ci-dessous) et par
+// la commande de test CARTE <numéro>, qui ne doit jamais marquer un vrai vendeur comme déjà servi.
+async function genererEtEnvoyerCarteBienvenue(phone, destinataireUser, phoneId) {
+  const lang = destinataireUser.language === 'en' ? 'en' : 'fr';
+  const qrData = BOT_WHATSAPP_NUMBER ? `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${phone}` : null;
+  const { buffer, mimeType } = await genererImageCarteBienvenue(destinataireUser.shop_name, qrData, lang, CARTE_FORMAT_DEFAUT);
+
+  const mediaRes = await uploaderMediaWhatsApp(buffer, mimeType, phoneId);
+  if (!mediaRes || !mediaRes.data || !mediaRes.data.id) {
+    console.error(`[carte_bienvenue] échec de téléversement pour ${masquerNumeroPawaPay(phone)}`);
+    return false;
+  }
+
+  const lienParrainage = qrData || `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${phone}`;
+  return await envoyerNotificationFiable(phone, destinataireUser, {
+    cleTexte: 'welcome_card_caption',
+    remplacements: [
+      ['{lien}', lienParrainage],
+      ['{bonusParrain}', REFERRAL_BONUS_PARRAIN]
+    ],
+    nomModele: TEMPLATE_CARTE_BIENVENUE,
+    parametresModele: [destinataireUser.first_name || destinataireUser.shop_name || '', lienParrainage, REFERRAL_BONUS_PARRAIN],
+    imageMediaId: mediaRes.data.id
+  }, phoneId);
+}
+
+// Point d'entrée : génère la carte et l'envoie via envoyerNotificationFiable (message libre + image si la
+// fenêtre de 24h est ouverte, modèle Meta avec image en en-tête sinon). N'écrit welcome_card_sent_at
+// qu'après un envoi réussi, et ne renvoie jamais la carte à un compte qui l'a déjà reçue (précision #2 et #4).
 //
 // Non bloquant par construction (try/catch interne) : un échec (police manquante, Meta indisponible) ne
 // doit jamais empêcher le vendeur de recevoir son message de bienvenue et son menu habituels.
 async function envoyerCarteBienvenue(phone, user, phoneId) {
   try {
     if (user.welcome_card_sent_at) return false;
-
-    const lang = user.language === 'en' ? 'en' : 'fr';
-    const qrData = BOT_WHATSAPP_NUMBER ? `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${user.phone_number}` : null;
-    const { buffer, mimeType } = await genererImageCarteBienvenue(user.shop_name, qrData, lang, CARTE_FORMAT_DEFAUT);
-
-    const mediaRes = await uploaderMediaWhatsApp(buffer, mimeType, phoneId);
-    if (!mediaRes || !mediaRes.data || !mediaRes.data.id) {
-      console.error(`[carte_bienvenue] échec de téléversement pour ${masquerNumeroPawaPay(phone)}`);
-      return false;
-    }
-
-    const lienParrainage = qrData || `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${user.phone_number}`;
-    const succes = await envoyerNotificationFiable(phone, user, {
-      cleTexte: 'welcome_card_caption',
-      remplacements: [
-        ['{lien}', lienParrainage],
-        ['{bonusParrain}', REFERRAL_BONUS_PARRAIN]
-      ],
-      nomModele: TEMPLATE_CARTE_BIENVENUE,
-      parametresModele: [user.first_name || user.shop_name || '', lienParrainage, REFERRAL_BONUS_PARRAIN],
-      imageMediaId: mediaRes.data.id
-    }, phoneId);
-
+    const succes = await genererEtEnvoyerCarteBienvenue(phone, user, phoneId);
     if (succes) {
       await supabase.from('users').update({ welcome_card_sent_at: new Date().toISOString() }).eq('phone_number', phone);
     }
@@ -3486,6 +3490,25 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
   );
 }
+
+    // CARTE <numéro> : envoi ciblé à un seul compte, sans confirmation et sans jamais toucher
+    // welcome_card_sent_at (même si ce numéro est un vrai vendeur déjà servi ou non) — pour tester le
+    // modèle Meta sans rien abîmer en base, et pouvoir rejouer le test autant de fois que nécessaire.
+    const carteCibleMatch = text && text.match(/^CARTE\s+(\d{8,15})/i);
+    if (carteCibleMatch) {
+      const cartePhoneCible = carteCibleMatch[1];
+      const { data: carteUserCible } = await supabase.from('users').select('*').eq('phone_number', cartePhoneCible).single();
+      if (!carteUserCible) {
+        return await envoyerTexte(phone, `Aucun vendeur trouvé avec le numéro ${cartePhoneCible}.`, phoneId);
+      }
+      try {
+        const ok = await genererEtEnvoyerCarteBienvenue(cartePhoneCible, carteUserCible, phoneId);
+        return await envoyerTexte(phone, ok ? `Carte envoyée (test) à ${cartePhoneCible}.` : `Échec de l'envoi test à ${cartePhoneCible}.`, phoneId);
+      } catch (err) {
+        console.error(`[carte_bienvenue_test] échec pour ${masquerNumeroPawaPay(cartePhoneCible)} :`, err.response ? err.response.data : err.message);
+        return await envoyerTexte(phone, `Échec de l'envoi test à ${cartePhoneCible}.`, phoneId);
+      }
+    }
 
     if (textUpper === 'CARTE') {
       const { count, phones } = await previsualiserCarteBienvenue();
