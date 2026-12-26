@@ -2729,16 +2729,20 @@ const CARTE_TEXTES = {
 
 // Mots par lesquels un nom de boutique "générique" commence : ni répétés après "Chez" dans le titre
 // (voir genererTitreCarteBienvenue), ni gardés dans les initiales du reçu miniature.
-const CARTE_MOTS_GENERIQUES = ['boutique', 'quincaillerie', 'salon', 'pharmacie', 'ets', 'restaurant'];
+const CARTE_MOTS_GENERIQUES = [
+  'boutique', 'quincaillerie', 'salon', 'pharmacie', 'ets', 'restaurant', 'librairie', 'papeterie',
+  'épicerie', 'boulangerie', 'atelier', 'société', 'établissements', 'alimentation', 'supermarché',
+  'cosmétiques', 'couture'
+];
 
 function carteMotDebut(nom) {
   return (nom.trim().split(/\s+/)[0] || '').toLowerCase().replace(/[.:,]+$/, '');
 }
 
 // Titre de la carte. Ne répète jamais "Chez"/"At" si le nom commence déjà par ce mot ; pour un nom qui
-// commence par un mot générique (Boutique, Quincaillerie…), "Chez Boutique X, ..." sonnerait faux, donc
-// on écrit plutôt "{boutique} : chaque achat a son reçu." (règle donnée explicitement, FR) — on applique
-// la même tournure en anglais par symétrie avec le cas "At"/"Chez" du script de référence (à valider).
+// commence par un mot générique (Boutique, Librairie…), ne met jamais "Chez" devant ("Chez Boutique X"
+// sonnerait faux) : "{boutique} : chaque achat a son reçu." en FR, "{boutique}: every purchase gets a
+// receipt." en EN (confirmé dans les deux langues).
 function genererTitreCarteBienvenue(shopName, lang) {
   const nom = (shopName || '').trim();
   const premierMot = carteMotDebut(nom);
