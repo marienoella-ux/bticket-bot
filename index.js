@@ -2755,9 +2755,10 @@ function genererTitreCarteBienvenue(shopName, lang) {
   return `Chez ${nom}, chaque achat a son reçu.`;
 }
 
-// Initiales du reçu miniature (2 ou 3 lettres) : on retire d'abord "Chez" ou le mot générique de tête,
-// puis on prend la première lettre des deux premiers mots restants, ou jusqu'à 3 lettres du seul mot
-// restant s'il n'y en a qu'un (ex. "Prestige" → "PRE").
+// Initiales du reçu miniature (2 lettres maximum) : on retire d'abord "Chez" ou le mot générique de
+// tête, puis on prend la première lettre des deux premiers mots utiles restants (ex. "Univers Mode" →
+// "UM"), ou les deux premières lettres du seul mot restant s'il n'y en a qu'un (ex. "Fatou" → "FA",
+// "Prestige" → "PR").
 function deriverInitialesCarteBienvenue(shopName) {
   const nomBrut = (shopName || '').trim();
   let mots = nomBrut.split(/\s+/).filter(Boolean);
@@ -2768,7 +2769,7 @@ function deriverInitialesCarteBienvenue(shopName) {
   if (mots.length === 0) return 'BT';
   if (mots.length === 1) {
     const lettres = mots[0].replace(/[^A-Za-zÀ-ÖØ-öø-ÿ]/g, '');
-    return (lettres.slice(0, 3) || 'BT').toUpperCase();
+    return (lettres.slice(0, 2) || 'BT').toUpperCase();
   }
   return ((mots[0][0] || '') + (mots[1][0] || '')).toUpperCase();
 }
