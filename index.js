@@ -1117,6 +1117,50 @@ async function calculerStatsParrainage() {
   };
 }
 
+// Taux d'activation global (pas limité aux 7 derniers jours, contrairement au reste de RAPPORT) : parmi les
+// vendeurs non bloqués, combien ont émis au moins un reçu depuis toujours. Lecture paginée (comme pour
+// calculerStatsParrainage) pour rester exacte même au-delà de 1000 lignes.
+async function calculerTauxActivation() {
+  const usersActifs = await lireToutesLesLignes((from, to) =>
+    supabase.from('users').select('phone_number').eq('is_approved', true).order('phone_number', { ascending: true }).range(from, to)
+  );
+  const totalInscrits = usersActifs.length;
+
+  const toutesLesVentes = await lireToutesLesLignes((from, to) =>
+    supabase.from('sales').select('user_id').order('id', { ascending: true }).range(from, to)
+  );
+  const vendeursAvecVente = new Set(toutesLesVentes.map(v => v.user_id));
+
+  let vendeursActivesCount = 0;
+  usersActifs.forEach(u => { if (vendeursAvecVente.has(u.phone_number)) vendeursActivesCount++; });
+
+  const pourcentage = totalInscrits > 0 ? Math.round((vendeursActivesCount / totalInscrits) * 100) : 0;
+  return { vendeursActivesCount, totalInscrits, pourcentage };
+}
+
+// Attribution publicitaire (Click-to-WhatsApp), sur la même fenêtre de 7 jours que le reste de RAPPORT :
+// parmi les vendeurs non bloqués inscrits cette semaine via une pub (users.ad_source_id renseigné), combien
+// ont déjà émis au moins un reçu.
+async function calculerStatsPub(depuis) {
+  const inscritsSemaine = await lireToutesLesLignes((from, to) =>
+    supabase.from('users').select('phone_number, ad_source_id').eq('is_approved', true).gte('created_at', depuis)
+      .order('phone_number', { ascending: true }).range(from, to)
+  );
+  const inscritsPub = inscritsSemaine.filter(u => u.ad_source_id);
+
+  if (inscritsPub.length === 0) {
+    return { inscritsPub: 0, activesPub: 0 };
+  }
+
+  const toutesLesVentes = await lireToutesLesLignes((from, to) =>
+    supabase.from('sales').select('user_id').order('id', { ascending: true }).range(from, to)
+  );
+  const vendeursAvecVente = new Set(toutesLesVentes.map(v => v.user_id));
+  const activesPub = inscritsPub.filter(u => vendeursAvecVente.has(u.phone_number)).length;
+
+  return { inscritsPub: inscritsPub.length, activesPub };
+}
+
 // Construit le message PARRAINAGES ; limiteDerniersFilleuls permet de raccourcir la liste des derniers
 // filleuls (seule section tronquée si le message dépasse 1024 caractères, voir l'appel dans PARRAINAGES).
 function construireMessageParrainages(stats, limiteDerniersFilleuls) {
@@ -2019,7 +2063,7 @@ async function approuverVendeur(targetPhone, baseQuota, phoneId) {
 // Crée le compte vendeur, l'approuve immédiatement (approuverVendeur) et notifie ADMIN_PHONE.
 // Utilisée à la fin normale de l'onboarding (ONBOARDING_SHOP_NAME) et pour finaliser une conversation
 // restée sur une ancienne étape d'onboarding supprimée (ONBOARDING_CATALOG, ONBOARDING_LOGO).
-async function finaliserInscriptionVendeur(phone, firstName, shopName, referredBy, phoneId, language) {
+async function finaliserInscriptionVendeur(phone, firstName, shopName, referredBy, phoneId, language, adSourceId) {
   await supabase.from('users').insert([{
     phone_number: phone,
     first_name: firstName,
@@ -2028,7 +2072,8 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
     is_approved: false,
     receipt_quota: 0,
     referred_by: referredBy || null,
-    language: language || 'fr'
+    language: language || 'fr',
+    ad_source_id: adSourceId || null
   }]);
   await supabase.from('conversations').delete().eq('phone_number', phone);
 
@@ -2583,7 +2628,11 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 // ROUTER DE CONVERSATION ET GESTION DU BOT
 // ==========================================
 
-async function traiterMessageEntrant(phone, text, interactiveId, phoneId, imageId) {
+async function traiterMessageEntrant(phone, text, interactiveId, phoneId, imageId, referral) {
+  // Identifiant de la pub Click-to-WhatsApp à l'origine du premier message (jamais pour un post organique,
+  // source_type === 'post') — capturé seulement au tout début de l'inscription (voir plus bas).
+  const adSourceId = (referral && referral.source_type === 'ad' && referral.source_id) ? referral.source_id : null;
+
   const textUpper = text ? text.toUpperCase().trim() : '';
 
   // ------------------------------------------
@@ -2743,6 +2792,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         .join('\n');
 
       const statsParrainage = await calculerStatsParrainage();
+      const activation = await calculerTauxActivation();
+      const statsPub = await calculerStatsPub(depuis);
 
       const rapportMsg =
         `RAPPORT HEBDOMADAIRE (7 derniers jours)\n\n` +
@@ -2754,7 +2805,9 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         (repartition ? `\n${repartition}` : '') + `\n` +
         `   Recharges manuelles validées : ${(rechargesManuellesSemaine || []).length} pour ${montantManuel.toLocaleString('fr-FR')} FCFA\n` +
         `   Vendeurs distincts ayant payé : ${vendeursPayeurs.size}\n` +
-        `6. Parrainage : ${statsParrainage.nouveauxFilleulsSemaine} nouveau(x) filleul(s), ${statsParrainage.recompensesSemaineActifs} récompensé(s), ${statsParrainage.recusOffertsSemaine} reçus offerts`;
+        `6. Parrainage : ${statsParrainage.nouveauxFilleulsSemaine} nouveau(x) filleul(s), ${statsParrainage.recompensesSemaineActifs} récompensé(s), ${statsParrainage.recusOffertsSemaine} reçus offerts\n` +
+        `7. Vendeurs ayant émis au moins 1 reçu : ${activation.vendeursActivesCount} sur ${activation.totalInscrits} inscrits (${activation.pourcentage} %)\n` +
+        `8. Publicité : ${statsPub.inscritsPub} inscrit(s) par pub, ${statsPub.activesPub} activé(s)`;
 
       return await envoyerTexte(phone, rapportMsg, phoneId);
     }
@@ -2875,7 +2928,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     await supabase.from('conversations').upsert({
       phone_number: phone,
       step: 'ONBOARDING_FIRST_NAME',
-      data: { referred_by: parrainMatch[1] }
+      data: { referred_by: parrainMatch[1], ad_source_id: adSourceId }
     });
     return await envoyerTexte(phone, MESSAGE_BIENVENUE_PRENOM, phoneId);
   }
@@ -2905,7 +2958,11 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
 
   if (!user) {
     if (!conv) {
-      await supabase.from('conversations').upsert({ phone_number: phone, step: 'ONBOARDING_FIRST_NAME' });
+      await supabase.from('conversations').upsert({
+        phone_number: phone,
+        step: 'ONBOARDING_FIRST_NAME',
+        data: { ad_source_id: adSourceId }
+      });
       return await envoyerTexte(phone, MESSAGE_BIENVENUE_PRENOM, phoneId);
     }
 
@@ -2932,7 +2989,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     }
 
     if (conv.step === 'ONBOARDING_SHOP_NAME') {
-      await finaliserInscriptionVendeur(phone, conv.data.first_name, text.trim(), conv.data.referred_by, phoneId, conv.data.language);
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, text.trim(), conv.data.referred_by, phoneId, conv.data.language, conv.data.ad_source_id);
       return;
     }
 
@@ -2940,7 +2997,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     // ONBOARDING_LOGO) : prénom et boutique étaient déjà connus à ce stade, on finalise directement
     // au lieu de perdre cette saisie en relançant depuis zéro.
     if ((conv.step === 'ONBOARDING_CATALOG' || conv.step === 'ONBOARDING_LOGO') && conv.data && conv.data.first_name && conv.data.shop_name) {
-      await finaliserInscriptionVendeur(phone, conv.data.first_name, conv.data.shop_name, conv.data.referred_by, phoneId, conv.data.language);
+      await finaliserInscriptionVendeur(phone, conv.data.first_name, conv.data.shop_name, conv.data.referred_by, phoneId, conv.data.language, conv.data.ad_source_id);
       return;
     }
 
@@ -3682,7 +3739,11 @@ app.post('/webhook', verifierSignatureMeta, (req, res) => {
         imageId = message.document.id;
       }
 
-      traiterMessageEntrant(phone, text, interactiveId, phoneId, imageId).catch(err => {
+      // Présent uniquement sur le tout premier message d'une conversation ouverte depuis une publicité
+      // Click-to-WhatsApp (ou un post organique, exclu ci-dessous) : source_id est l'identifiant de la pub.
+      const referral = message.referral || null;
+
+      traiterMessageEntrant(phone, text, interactiveId, phoneId, imageId, referral).catch(err => {
         console.error("❌ Erreur traitement message entrant:", err);
       });
     }
