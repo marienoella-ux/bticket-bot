@@ -2103,6 +2103,14 @@ async function approuverVendeur(targetPhone, baseQuota, phoneId) {
   await envoyerTexte(targetPhone, t(targetUser, 'congrats_approved').replace('{quota}', baseQuota), phoneId);
   await envoyerTexte(targetPhone, t(targetUser, 'guide_usage'), phoneId);
 
+  // Carte de bienvenue (Lot I) : jamais bloquante pour l'inscription (voir précision #2) — envoyerCarteBienvenue
+  // a déjà son propre try/catch, celui-ci est une seconde protection si un bug imprévu s'y glissait quand même.
+  try {
+    await envoyerCarteBienvenue(targetPhone, targetUser, phoneId);
+  } catch (err) {
+    console.error(`[carte_bienvenue] erreur imprévue pour ${masquerNumeroPawaPay(targetPhone)} :`, err.message);
+  }
+
   return { welcomeQuota: baseQuota };
 }
 
