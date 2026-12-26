@@ -3089,11 +3089,16 @@ function carteDessinerTicket(ctx, x, y, w, h, qrImage, etiquette, texteAppel, fo
 
   let curseurX = x + 40;
   if (qrImage) {
-    const q = 210;
+    // Taille du QR dérivée de la hauteur réelle du ticket (h peut être réduite en format post, voir
+    // genererImageCarteBienvenue) : garde toujours 24px de marge en haut et en bas du cadre blanc, sur
+    // tous les formats, plutôt qu'une taille fixe qui débordait du ticket quand h rétrécissait.
+    const margeQr = 24;
+    const q = Math.max(150, h - 2 * margeQr - 20);
+    const qrTop = y + margeQr;
     ctx.fillStyle = '#FFFFFF';
-    carteDrawRoundRect(ctx, x + 40, y + 40, q + 20, q + 20, 16);
+    carteDrawRoundRect(ctx, x + 40, qrTop, q + 20, q + 20, 16);
     ctx.fill();
-    ctx.drawImage(qrImage, x + 50, y + 50, q, q);
+    ctx.drawImage(qrImage, x + 50, qrTop + 10, q, q);
     curseurX = x + 40 + q + 60;
     ctx.strokeStyle = CARTE_AMBRE;
     ctx.lineWidth = 3;
