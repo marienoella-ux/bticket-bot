@@ -1138,6 +1138,29 @@ async function calculerTauxActivation() {
   return { vendeursActivesCount, totalInscrits, pourcentage };
 }
 
+// Attribution publicitaire (Click-to-WhatsApp), sur la même fenêtre de 7 jours que le reste de RAPPORT :
+// parmi les vendeurs non bloqués inscrits cette semaine via une pub (users.ad_source_id renseigné), combien
+// ont déjà émis au moins un reçu.
+async function calculerStatsPub(depuis) {
+  const inscritsSemaine = await lireToutesLesLignes((from, to) =>
+    supabase.from('users').select('phone_number, ad_source_id').eq('is_approved', true).gte('created_at', depuis)
+      .order('phone_number', { ascending: true }).range(from, to)
+  );
+  const inscritsPub = inscritsSemaine.filter(u => u.ad_source_id);
+
+  if (inscritsPub.length === 0) {
+    return { inscritsPub: 0, activesPub: 0 };
+  }
+
+  const toutesLesVentes = await lireToutesLesLignes((from, to) =>
+    supabase.from('sales').select('user_id').order('id', { ascending: true }).range(from, to)
+  );
+  const vendeursAvecVente = new Set(toutesLesVentes.map(v => v.user_id));
+  const activesPub = inscritsPub.filter(u => vendeursAvecVente.has(u.phone_number)).length;
+
+  return { inscritsPub: inscritsPub.length, activesPub };
+}
+
 // Construit le message PARRAINAGES ; limiteDerniersFilleuls permet de raccourcir la liste des derniers
 // filleuls (seule section tronquée si le message dépasse 1024 caractères, voir l'appel dans PARRAINAGES).
 function construireMessageParrainages(stats, limiteDerniersFilleuls) {
@@ -2770,6 +2793,7 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
 
       const statsParrainage = await calculerStatsParrainage();
       const activation = await calculerTauxActivation();
+      const statsPub = await calculerStatsPub(depuis);
 
       const rapportMsg =
         `RAPPORT HEBDOMADAIRE (7 derniers jours)\n\n` +
@@ -2782,7 +2806,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `   Recharges manuelles validées : ${(rechargesManuellesSemaine || []).length} pour ${montantManuel.toLocaleString('fr-FR')} FCFA\n` +
         `   Vendeurs distincts ayant payé : ${vendeursPayeurs.size}\n` +
         `6. Parrainage : ${statsParrainage.nouveauxFilleulsSemaine} nouveau(x) filleul(s), ${statsParrainage.recompensesSemaineActifs} récompensé(s), ${statsParrainage.recusOffertsSemaine} reçus offerts\n` +
-        `7. Vendeurs ayant émis au moins 1 reçu : ${activation.vendeursActivesCount} sur ${activation.totalInscrits} inscrits (${activation.pourcentage} %)`;
+        `7. Vendeurs ayant émis au moins 1 reçu : ${activation.vendeursActivesCount} sur ${activation.totalInscrits} inscrits (${activation.pourcentage} %)\n` +
+        `8. Publicité : ${statsPub.inscritsPub} inscrit(s) par pub, ${statsPub.activesPub} activé(s)`;
 
       return await envoyerTexte(phone, rapportMsg, phoneId);
     }
