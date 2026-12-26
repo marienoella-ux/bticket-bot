@@ -3096,13 +3096,26 @@ function carteDessinerTicket(ctx, x, y, w, h, qrImage, etiquette, texteAppel, fo
     }
   }
 
+  // Centre verticalement le bloc étiquette + accroche dans la hauteur du ticket (h), plutôt que des
+  // décalages fixes depuis le haut : topPad/ligneHauteur reprennent les proportions de l'ancien calcul
+  // (étiquette à +70, première ligne d'accroche à +118, soit un pas de 48px) pour le même rendu visuel
+  // quand le texte tient en une ligne, mais le bloc entier se recentre si l'accroche s'étend sur 2 lignes.
+  const largeurTexteDispo = x + w - curseurX - 30;
+  ctx.font = 'bold 44px Fraunces';
+  const lignesAppel = carteWrap(ctx, texteAppel, largeurTexteDispo);
+  const topPad = 30;
+  const ligneHauteur = 48;
+  const hauteurBloc = topPad + (1 + lignesAppel.length) * ligneHauteur;
+  const yBlocHaut = y + (h - hauteurBloc) / 2;
+
   ctx.fillStyle = 'rgb(170, 210, 200)';
   ctx.font = '28px Inter';
-  ctx.fillText(etiquette, curseurX, y + 70);
+  const yEtiquette = yBlocHaut + topPad;
+  ctx.fillText(etiquette, curseurX, yEtiquette);
 
   ctx.fillStyle = CARTE_CREME;
   ctx.font = 'bold 44px Fraunces';
-  carteDessinerTexteMultiligne(ctx, texteAppel, curseurX, y + 118, x + w - curseurX - 30, 48);
+  carteDessinerTexteMultiligne(ctx, texteAppel, curseurX, yEtiquette + ligneHauteur, largeurTexteDispo, ligneHauteur);
 
   ctx.restore();
 }
@@ -3115,7 +3128,9 @@ async function genererImageCarteBienvenue(shopName, qrData, lang, format) {
   const largeur = CARTE_LARGEUR;
   const texte = CARTE_TEXTES[lang === 'en' ? 'en' : 'fr'];
   const haut = estStatut ? 150 : 70;
-  const bas = estStatut ? 230 : 60;
+  // Format statut : ~200px réservés en bas (zone couverte par l'interface du statut WhatsApp), le reste
+  // de la hauteur se répartit au-dessus via le centrage du mini-reçu ci-dessous.
+  const bas = estStatut ? 200 : 60;
 
   const canvas = createCanvas(largeur, hauteur);
   const ctx = canvas.getContext('2d');
@@ -3141,24 +3156,30 @@ async function genererImageCarteBienvenue(shopName, qrData, lang, format) {
   ctx.fillStyle = CARTE_ENCRE;
   y = carteDessinerTexteMultiligne(ctx, texte.sousTitre, 70, y + 10, largeur - 160, Math.round(52 * 1.12));
 
-  // Le mini-reçu ne doit jamais chevaucher le sous-titre ni le ticket du bas : sa taille s'adapte à
-  // l'espace vraiment disponible entre les deux (un titre de 3 lignes en format post laisse moins de
-  // place qu'un titre court en statut — une taille fixe à 600px, comme dans le script de référence,
-  // provoquait un recouvrement du sous-titre dans ce cas).
+  // Le mini-reçu garde au moins 40px d'écart avec le sous-titre ET avec le ticket vert (même marge des
+  // deux côtés : le réduire pour tenir avec un titre sur 4 lignes revient à centrer dans l'espace
+  // restreint ; un titre court laisse plus de place, qui se répartit alors également des deux côtés —
+  // le reçu se retrouve centré dans l'espace libre, comme demandé). La hauteur pivotée (et non la
+  // hauteur "à plat") est ce qui compte vraiment pour ne jamais effleurer le ticket.
   const initiales = deriverInitialesCarteBienvenue(shopName);
   const bh = 290;
   const by = hauteur - bas - bh - 40;
-  const margeHaut = 20, margeBas = 20;
-  const espaceDispo = (by - margeBas) - (y + margeHaut);
+  const MARGE_RECU_MIN = 40;
+  const angleRecu = 5 * Math.PI / 180;
+  const hauteurPivoteeRecu = (l) => l * Math.sin(angleRecu) + Math.round(l * 0.78) * Math.cos(angleRecu);
   let largeurRecu = 600;
-  if (espaceDispo < Math.round(600 * 0.78)) {
-    largeurRecu = Math.max(360, Math.round(espaceDispo / 0.78));
+  while (largeurRecu > 300 && hauteurPivoteeRecu(largeurRecu) + 2 * MARGE_RECU_MIN > (by - y)) {
+    largeurRecu -= 10;
   }
   const recuCanvas = carteDessinerMiniRecu(shopName, initiales, lang, largeurRecu);
-  const ry = y + margeHaut;
+  const hauteurPivotee = hauteurPivoteeRecu(largeurRecu);
+  const espaceLibre = Math.max(0, (by - y) - hauteurPivotee);
+  // Centre du reçu pivoté : son sommet visuel tombe à y + espaceLibre/2, sa base à by - espaceLibre/2 —
+  // la même marge des deux côtés, d'où le centrage dans l'espace libre pour un titre court.
+  const centreYRecu = y + espaceLibre / 2 + hauteurPivotee / 2;
   ctx.save();
-  ctx.translate(largeur - 40 - recuCanvas.width / 2, ry + recuCanvas.height / 2);
-  ctx.rotate(-5 * Math.PI / 180);
+  ctx.translate(largeur - 40 - recuCanvas.width / 2, centreYRecu);
+  ctx.rotate(-angleRecu);
   ctx.shadowColor = 'rgba(0, 30, 26, 0.35)';
   ctx.shadowBlur = 24;
   ctx.shadowOffsetY = 10;
