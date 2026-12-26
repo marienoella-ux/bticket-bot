@@ -2155,7 +2155,12 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
     receipt_quota: 0,
     referred_by: referredBy || null,
     language: language || 'fr',
-    ad_source_id: adSourceId || null
+    ad_source_id: adSourceId || null,
+    // Le vendeur vient littéralement d'écrire (c'est cette conversation qui finalise l'inscription) : sans
+    // ça, last_inbound_at reste vide (la mise à jour générique du webhook ne touche aucune ligne tant que
+    // ce compte n'existe pas encore), et envoyerNotificationFiable croit la fenêtre de 24h fermée juste
+    // après l'inscription — envoie alors la carte de bienvenue via le modèle Meta au lieu du message libre.
+    last_inbound_at: new Date().toISOString()
   }]);
   await supabase.from('conversations').delete().eq('phone_number', phone);
 
