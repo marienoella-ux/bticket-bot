@@ -85,6 +85,7 @@ const TEMPLATE_ADMIN_NOUVEAU_VENDEUR = process.env.TEMPLATE_ADMIN_NOUVEAU_VENDEU
 const TEMPLATE_BONUS_PARRAINAGE = process.env.TEMPLATE_BONUS_PARRAINAGE || 'bt_bonus_parrainage';
 const TEMPLATE_RECHARGE_CONFIRMEE = process.env.TEMPLATE_RECHARGE_CONFIRMEE || 'bt_recharge_confirmee';
 const TEMPLATE_CREDIT_MENSUEL = process.env.TEMPLATE_CREDIT_MENSUEL || 'bt_credit_mensuel';
+const TEMPLATE_CARTE_BIENVENUE = process.env.TEMPLATE_CARTE_BIENVENUE || 'bt_carte_bienvenue';
 const MESSAGE_COMPTE_SUSPENDU_FR = "Ton compte est suspendu." + (SUPPORT_CONTACT ? `\nSi tu penses que c'est une erreur, écris-nous ici : ${SUPPORT_CONTACT}` : '');
 const MESSAGE_COMPTE_SUSPENDU_EN = "Your account is suspended." + (SUPPORT_CONTACT ? `\nIf you think this is a mistake, write to us here: ${SUPPORT_CONTACT}` : '');
 function messageCompteSuspendu(user) {
@@ -232,6 +233,7 @@ const translations = {
     referral_welcome_bonus: "*Bonus de bienvenue* : +{bonus} reçus offerts grâce à ton parrain. 🎉\nTu as maintenant *{solde}*.",
     admin_nouveau_vendeur: "*Nouveau vendeur*\n{boutique}\n{numero}{parraine}",
     monthly_credit_notification: "Ton crédit gratuit du mois est arrivé, {name}. +{quota} reçus offerts : tu as maintenant *{total} reçus*. Bonne vente !",
+    welcome_card_caption: "🎉 Bienvenue {name} ! Ta carte B-Ticket est prête.\n\nMets-la dans ton statut WhatsApp : tes clients verront que chez toi, chaque achat a son reçu. Et chaque vendeur qui s'inscrit avec ton QR code te fait gagner {bonusParrain} reçus dès son premier reçu.\n\nColle ce lien dans la légende de ton statut :\n{lien}\n\nBesoin d'aide ? Écris-nous : https://wa.me/237692309828",
 
     logo_save_error: "Je n'ai pas pu enregistrer ton logo. Réessaie.",
     logo_fetch_error: "Je n'ai pas pu récupérer ton image. Réessaie.",
@@ -385,6 +387,7 @@ const translations = {
     referral_bonus_parrain: "*{boutique}* joined B-Ticket thanks to you. 🎉\n+{bonus} free receipts: you now have *{total} receipts*.\nWe're in this together.",
     referral_welcome_bonus: "*Welcome bonus*: +{bonus} free receipts thanks to your referrer. 🎉\nYou now have *{solde}*.",
     monthly_credit_notification: "Your free monthly credit has arrived, {name}. +{quota} free receipts: you now have *{total} receipts*. Happy selling!",
+    welcome_card_caption: "🎉 Welcome {name}! Your B-Ticket card is ready.\n\nPut it in your WhatsApp status: your customers will see that at your shop, every purchase gets a receipt. And every seller who signs up with your QR code earns you {bonusParrain} receipts as soon as they make their first receipt.\n\nPaste this link in your status caption:\n{lien}\n\nNeed help? Write to us: https://wa.me/237692309828",
 
     logo_save_error: "I couldn't save your logo. Try again.",
     logo_fetch_error: "I couldn't retrieve your image. Try again.",
