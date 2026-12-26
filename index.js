@@ -234,6 +234,7 @@ const translations = {
     admin_nouveau_vendeur: "*Nouveau vendeur*\n{boutique}\n{numero}{parraine}",
     monthly_credit_notification: "Ton crédit gratuit du mois est arrivé, {name}. +{quota} reçus offerts : tu as maintenant *{total} reçus*. Bonne vente !",
     welcome_card_caption: "{boutique} est sur B-Ticket : chaque achat a son reçu. 🧾 Rejoins-nous et démarre avec {quota} reçus offerts : {lien}",
+    welcome_card_message_vendeur: "🎉 Bienvenue {name} ! Ta carte B-Ticket est prête.\n\nTransfère-la à ta communauté : tes clients, tes groupes WhatsApp, les autres vendeurs que tu connais. Ton lien est déjà dans sa légende.\n\nChaque vendeur qui s'inscrit avec ton lien te fait gagner {bonusParrain} reçus dès son premier reçu.\n\nBesoin d'aide ? Écris-nous : https://wa.me/237692309828\n\nOn est ensemble.",
 
     logo_save_error: "Je n'ai pas pu enregistrer ton logo. Réessaie.",
     logo_fetch_error: "Je n'ai pas pu récupérer ton image. Réessaie.",
@@ -388,6 +389,7 @@ const translations = {
     referral_welcome_bonus: "*Welcome bonus*: +{bonus} free receipts thanks to your referrer. 🎉\nYou now have *{solde}*.",
     monthly_credit_notification: "Your free monthly credit has arrived, {name}. +{quota} free receipts: you now have *{total} receipts*. Happy selling!",
     welcome_card_caption: "{boutique} is on B-Ticket: every purchase gets a receipt. 🧾 Join us and start with {quota} free receipts: {lien}",
+    welcome_card_message_vendeur: "🎉 Welcome {name}! Your B-Ticket card is ready.\n\nForward it to your community: your customers, your WhatsApp groups, other sellers you know. Your link is already in its caption.\n\nEvery seller who signs up with your link earns you {bonusParrain} receipts as soon as they make their first receipt.\n\nNeed help? Write to us: https://wa.me/237692309828\n\nWe're in this together.",
 
     logo_save_error: "I couldn't save your logo. Try again.",
     logo_fetch_error: "I couldn't retrieve your image. Try again.",
@@ -3268,7 +3270,7 @@ async function genererEtEnvoyerCarteBienvenue(phone, destinataireUser, phoneId) 
   }
 
   const lienParrainage = qrData || `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${phone}`;
-  return await envoyerNotificationFiable(phone, destinataireUser, {
+  const succesImage = await envoyerNotificationFiable(phone, destinataireUser, {
     cleTexte: 'welcome_card_caption',
     remplacements: [
       ['{boutique}', destinataireUser.shop_name || ''],
@@ -3279,6 +3281,25 @@ async function genererEtEnvoyerCarteBienvenue(phone, destinataireUser, phoneId) 
     parametresModele: [destinataireUser.first_name || destinataireUser.shop_name || '', lienParrainage, REFERRAL_BONUS_PARRAIN],
     imageMediaId: mediaRes.data.id
   }, phoneId);
+
+  // Second message (bonus/aide/"On est ensemble.") : seulement si l'image est partie en message libre.
+  // Hors fenêtre de 24h, envoyerNotificationFiable est passée par le modèle Meta pour l'image — on ne peut
+  // pas enchaîner un message libre derrière un modèle quand la fenêtre est fermée (non livrable), et il
+  // n'existe pas de modèle approuvé pour ce second texte. Reproduit ici le même test que
+  // envoyerNotificationFiable (TEMPLATES_ENABLED + last_inbound_at) faute d'un moyen de connaître après
+  // coup quel chemin elle a emprunté.
+  if (succesImage) {
+    let dansLaFenetre = true;
+    if (TEMPLATES_ENABLED) {
+      const { data: d } = await supabase.from('users').select('last_inbound_at').eq('phone_number', phone).single();
+      dansLaFenetre = !!(d && d.last_inbound_at && (Date.now() - new Date(d.last_inbound_at).getTime()) < 23 * 60 * 60 * 1000);
+    }
+    if (dansLaFenetre) {
+      await envoyerTexte(phone, t(destinataireUser, 'welcome_card_message_vendeur').replace('{bonusParrain}', REFERRAL_BONUS_PARRAIN), phoneId);
+    }
+  }
+
+  return succesImage;
 }
 
 // Point d'entrée : génère la carte et l'envoie via envoyerNotificationFiable (message libre + image si la
