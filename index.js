@@ -559,14 +559,35 @@ async function envoyerBoutonUnique(to, text, boutonId, boutonTitre, phoneId) {
   }
 }
 
+// Image déjà téléversée (id média Meta) avec légende, en message libre — utilisé par
+// envoyerNotificationFiable quand options.imageMediaId est fourni (carte de bienvenue). Ne réutilise pas
+// l'appel équivalent déjà inline dans genererEtEnvoyerRecu pour le reçu : signalé en fin de réponse comme
+// petite duplication plutôt que refactoré sans qu'on le demande (voir CLAUDE.md, règle 1).
+async function envoyerImageAvecLegende(to, mediaId, caption, phoneId) {
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'image', image: { id: mediaId, caption } },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}` } }
+    );
+    return true;
+  } catch (err) {
+    console.error("Erreur envoyerImageAvecLegende:", err.response ? err.response.data : err.message);
+    return false;
+  }
+}
+
 // Envoie un modèle Meta approuvé (obligatoire hors de la fenêtre de session de 24h). parametres est un
 // tableau de valeurs pour {{1}}, {{2}}, {{3}}... dans l'ordre ; boutonPayload, si fourni, remplit le
-// quick reply du modèle (sous-entend que le modèle a été créé avec un bouton quick reply en position 0).
-async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, boutonPayload) {
+// quick reply du modèle (sous-entend que le modèle a été créé avec un bouton quick reply en position 0) ;
+// headerImageId, si fourni, remplit l'en-tête image du modèle (id média Meta déjà téléversé).
+async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, boutonPayload, headerImageId) {
   try {
-    const components = [
-      { type: 'body', parameters: (parametres || []).map(p => ({ type: 'text', text: String(p) })) }
-    ];
+    const components = [];
+    if (headerImageId) {
+      components.push({ type: 'header', parameters: [{ type: 'image', image: { id: headerImageId } }] });
+    }
+    components.push({ type: 'body', parameters: (parametres || []).map(p => ({ type: 'text', text: String(p) })) });
     if (boutonPayload) {
       components.push({
         type: 'button',
@@ -612,16 +633,23 @@ async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, bouto
 //   parametresModele  — tableau de valeurs pour {{1}}, {{2}}, {{3}}... du modèle
 //   boutonPayload     — id du bouton (quick reply en modèle, bouton classique en libre), optionnel
 //   boutonLibreTitre  — libellé du bouton côté message libre, optionnel (ignoré si boutonPayload absent)
+//   imageMediaId      — id média Meta déjà téléversé (uploaderMediaWhatsApp) : image+légende en message
+//                        libre, en-tête image du modèle sinon. Optionnel (carte de bienvenue).
 async function envoyerNotificationFiable(phoneDestinataire, destinataireUser, options, phoneId) {
   const lang = (destinataireUser && destinataireUser.language === 'en') ? 'en' : 'fr';
-  const { cleTexte, remplacements, nomModele, parametresModele, boutonPayload, boutonLibreTitre } = options;
+  const { cleTexte, remplacements, nomModele, parametresModele, boutonPayload, boutonLibreTitre, imageMediaId } = options;
 
   let texte = t(destinataireUser, cleTexte);
   (remplacements || []).forEach(([cle, valeur]) => { texte = texte.replace(cle, valeur); });
 
-  const envoyerEnLibre = () => (boutonPayload && boutonLibreTitre)
-    ? envoyerBoutonUnique(phoneDestinataire, texte, boutonPayload, boutonLibreTitre, phoneId)
-    : envoyerTexte(phoneDestinataire, texte, phoneId);
+  const envoyerEnLibre = () => {
+    if (imageMediaId) {
+      return envoyerImageAvecLegende(phoneDestinataire, imageMediaId, texte, phoneId);
+    }
+    return (boutonPayload && boutonLibreTitre)
+      ? envoyerBoutonUnique(phoneDestinataire, texte, boutonPayload, boutonLibreTitre, phoneId)
+      : envoyerTexte(phoneDestinataire, texte, phoneId);
+  };
 
   let dansLaFenetre = true;
   if (TEMPLATES_ENABLED) {
@@ -632,7 +660,7 @@ async function envoyerNotificationFiable(phoneDestinataire, destinataireUser, op
 
   const succes = dansLaFenetre
     ? await envoyerEnLibre()
-    : await envoyerModeleMeta(phoneDestinataire, phoneId, nomModele, lang, parametresModele, boutonPayload);
+    : await envoyerModeleMeta(phoneDestinataire, phoneId, nomModele, lang, parametresModele, boutonPayload, imageMediaId);
 
   if (!succes) {
     console.error(`[notification] échec (${dansLaFenetre ? 'message libre' : 'modèle ' + nomModele}) vers ${masquerNumeroPawaPay(phoneDestinataire)} — ${cleTexte}`);
