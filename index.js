@@ -107,6 +107,7 @@ const translations = {
       "- *RECHARGE* : recharger ton solde\n" +
       "- *PARRAINAGE* : inviter et gagner des reçus\n" +
       "- *LANGUE* : passer en anglais\n" +
+      "- *PROFIL* : changer ton prénom ou ta boutique\n" +
       "- *AIDE* : revoir ce message\n\n" +
       "_15 reçus offerts chaque 1er du mois._",
 
@@ -224,6 +225,17 @@ const translations = {
     logo_request: "*Ajouter ton logo*\nEnvoie-moi ton logo en photo (idéalement carré).\nPour qu'il reste bien net sur tes reçus, envoie-le plutôt comme *document* : touche le trombone (ou le +) dans WhatsApp, puis *Document*.",
     logo_saved: "✅ *Logo enregistré.* Il apparaîtra sur tes prochains reçus.",
 
+    profil_body: "*Ton profil*\nPrénom : *{prenom}*\nBoutique : *{boutique}*\n\nQue veux-tu modifier ?",
+    btn_profil_first_name: "Mon prénom",
+    btn_profil_shop_name: "Ma boutique",
+    btn_profil_logo: "Mon logo",
+    edit_profile_first_name_prompt: "Écris ton nouveau prénom.",
+    edit_profile_shop_name_prompt: "Écris le nouveau nom de ta boutique.",
+    edit_profile_invalid: "Je n'ai pas compris. Écris juste la nouvelle valeur.",
+    edit_profile_shop_name_too_long: "Nom trop long (30 caractères maximum) : il doit tenir sur le reçu, où il apparaît en majuscules.",
+    edit_profile_first_name_saved: "✅ *Prénom mis à jour :* {valeur}.",
+    edit_profile_shop_name_saved: "✅ *Boutique mise à jour :* {valeur}.\nElle apparaîtra sur tes prochains reçus.",
+
     sales_history_empty: "Tu n'as pas encore de vente enregistrée. Écris : `Article, Quantité, Prix` pour faire ton premier reçu.",
     sales_history_title: "Tes 5 dernières ventes",
     sales_history_line: "- {jjmm} · {client} : *{total} FCFA*\n"
@@ -249,6 +261,7 @@ const translations = {
       "LOGO: to put your logo on your receipts\n" +
       "RECHARGE: to top up your balance\n" +
       "REFERRAL: to invite and earn receipts\n" +
+      "PROFILE: to change your first name or shop\n" +
       "HELP: to see this message again\n\n" +
       "15 free receipts every 1st of the month.",
 
@@ -365,6 +378,17 @@ const translations = {
     logo_request: "*Add your logo*\nSend me your logo as a photo (ideally square).\nTo keep it sharp on your receipts, send it as a *document* instead: tap the paperclip (or the +) in WhatsApp, then *Document*.",
     logo_saved: "✅ *Logo saved.* It will appear on your next receipts.",
 
+    profil_body: "*Your profile*\nFirst name: *{prenom}*\nShop: *{boutique}*\n\nWhat would you like to change?",
+    btn_profil_first_name: "My first name",
+    btn_profil_shop_name: "My shop",
+    btn_profil_logo: "My logo",
+    edit_profile_first_name_prompt: "Write your new first name.",
+    edit_profile_shop_name_prompt: "Write your shop's new name.",
+    edit_profile_invalid: "I didn't understand. Just write the new value.",
+    edit_profile_shop_name_too_long: "Name too long (30 characters max): it needs to fit on the receipt, where it appears in capital letters.",
+    edit_profile_first_name_saved: "✅ *First name updated:* {valeur}.",
+    edit_profile_shop_name_saved: "✅ *Shop updated:* {valeur}.\nIt will appear on your next receipts.",
+
     sales_history_empty: "You don't have any recorded sales yet. Write: `Item, Quantity, Price` to make your first receipt.",
     sales_history_title: "Your last 5 sales",
     sales_history_line: "- {jjmm} · {client}: *{total} FCFA*\n"
@@ -402,6 +426,35 @@ function parseNombre(str) {
   if (!str) return NaN;
   const nettoye = str.replace(/[^\d]/g, '');
   return nettoye ? parseInt(nettoye, 10) : NaN;
+}
+
+// Étapes de conversation faisant partie d'une vente en cours (construction ou modification du panier) :
+// PROFIL y est refusé (message cart_guard déjà existant) pour ne jamais faire perdre une vente en cours.
+const ETAPES_VENTE_EN_COURS = [
+  'CART_ACTIVE', 'CATALOG_BULK_SELECT', 'NEGOTIATE_PRICE', 'NEGOTIATE_PRICE_AMBIGUOUS',
+  'CONFIRM_LARGE_ITEM', 'ASK_CLIENT_NAME', 'CONFIRM_SALE',
+  'EDIT_SALE_MENU', 'EDIT_SALE_ITEM_ACTION', 'EDIT_SALE_CLIENT_NAME'
+];
+
+// Mots-clés reconnus comme commandes ailleurs dans le bot : une valeur de profil (prénom/boutique) qui se
+// résume à l'un d'eux est refusée, pour ne pas coincer le routage des commandes derrière un prénom "Menu" etc.
+const MOTS_COMMANDE_RESERVES = [
+  'menu', 'aide', 'help', 'langue', 'language', 'lang', '/lang', 'vente',
+  'catalogue', 'catalog', 'recharge', 'logo', 'passer', 'skip', 'profil', 'profile'
+];
+
+// Validation commune prénom/boutique : 1 à 30 caractères après suppression des espaces en début/fin,
+// ni vide ni un simple mot de commande. tropLong distingue le cas ">30 caractères" (message dédié pour
+// la boutique, qui apparaît en majuscules sur le reçu) du reste (vide ou mot réservé).
+function validerNouveauProfil(texteBrut) {
+  const valeur = (texteBrut || '').trim();
+  if (!valeur || MOTS_COMMANDE_RESERVES.includes(valeur.toLowerCase())) {
+    return { valide: false, tropLong: false };
+  }
+  if (valeur.length > 30) {
+    return { valide: false, tropLong: true };
+  }
+  return { valide: true, valeur };
 }
 
 // ==========================================
@@ -595,6 +648,38 @@ async function envoyerMenuPrincipal(phone, user, phoneId) {
     );
   } catch (err) {
     console.error("Erreur envoyerMenuPrincipal:", err.response ? err.response.data : err.message);
+  }
+}
+
+// PROFIL : affiche prénom/boutique actuels avec 3 boutons (prénom, boutique, logo)
+async function envoyerProfilVendeur(phone, user, phoneId) {
+  const body = t(user, 'profil_body')
+    .replace('{prenom}', user.first_name || '')
+    .replace('{boutique}', user.shop_name || '');
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: phone,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: body },
+          action: {
+            buttons: [
+              { type: 'reply', reply: { id: 'profil_first_name', title: t(user, 'btn_profil_first_name') } },
+              { type: 'reply', reply: { id: 'profil_shop_name', title: t(user, 'btn_profil_shop_name') } },
+              { type: 'reply', reply: { id: 'profil_logo', title: t(user, 'btn_profil_logo') } }
+            ]
+          }
+        }
+      },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+    );
+  } catch (err) {
+    console.error("Erreur envoyerProfilVendeur:", err.response ? err.response.data : err.message);
   }
 }
 
@@ -929,6 +1014,144 @@ async function executerCreditsMensuels(currentMonth, phones, phoneId) {
       }, phoneId);
     }
   }
+}
+
+// Lit toutes les lignes d'une requête Supabase par tranches de 1000 (l'API s'arrête silencieusement à 1000
+// lignes au-delà, sans erreur) — construireRequete(from, to) reçoit les deux bornes et doit y ajouter .range().
+async function lireToutesLesLignes(construireRequete) {
+  const TAILLE_PAGE = 1000;
+  let toutes = [];
+  let offset = 0;
+  while (true) {
+    const { data, error } = await construireRequete(offset, offset + TAILLE_PAGE - 1);
+    if (error) {
+      console.error("Erreur lireToutesLesLignes:", error);
+      break;
+    }
+    toutes = toutes.concat(data || []);
+    if (!data || data.length < TAILLE_PAGE) break;
+    offset += TAILLE_PAGE;
+  }
+  return toutes;
+}
+
+// Statistiques de parrainage (PARRAINAGES, et la ligne "Parrainage" de RAPPORT). Rien de nouveau en base :
+// tout vient de users.referred_by, users.referral_rewarded et users.created_at.
+//
+// Règle de comptage (ne pas casser sans y repenser) : un filleul bloqué après avoir été récompensé sort de
+// "filleuls inscrits"/"en attente" (comptes bloqués exclus des totaux, comme pour vendeursAZero dans RAPPORT),
+// mais reste compté dans "reçus offerts" — le bonus a déjà été versé au moment de la récompense et reste dû
+// même si le compte est bloqué ensuite. "reçus offerts" porte donc sur TOUS les filleuls récompensés, bloqués
+// ou non, tandis que "filleuls inscrits"/"en attente" ne portent que sur les filleuls non bloqués.
+async function calculerStatsParrainage() {
+  const tousLesUsers = await lireToutesLesLignes((from, to) =>
+    supabase
+      .from('users')
+      .select('phone_number, shop_name, referred_by, referral_rewarded, is_approved, created_at')
+      .order('phone_number', { ascending: true })
+      .range(from, to)
+  );
+
+  const usersByPhone = new Map(tousLesUsers.map(u => [u.phone_number, u]));
+  const tousLesFilleuls = tousLesUsers.filter(u => u.referred_by);
+  const filleulsActifs = tousLesFilleuls.filter(u => u.is_approved);
+
+  const filleulsInscrits = filleulsActifs.length;
+  const recompensesActifs = filleulsActifs.filter(u => u.referral_rewarded).length;
+  const enAttente = filleulsInscrits - recompensesActifs;
+  const recompensesTotal = tousLesFilleuls.filter(u => u.referral_rewarded).length;
+  const recusOfferts = recompensesTotal * (REFERRAL_BONUS_PARRAIN + REFERRAL_BONUS_FILLEUL);
+
+  // Boutique du parrain à afficher : jamais "undefined" — numéro masqué si le parrain n'existe plus
+  // (referred_by orphelin) ou s'il est bloqué.
+  function nomParrain(referredBy) {
+    const parrain = usersByPhone.get(referredBy);
+    if (parrain && parrain.is_approved && parrain.shop_name) return parrain.shop_name;
+    return masquerNumeroPawaPay(referredBy);
+  }
+
+  const parParrain = {};
+  filleulsActifs.forEach(f => {
+    if (!parParrain[f.referred_by]) parParrain[f.referred_by] = { phone: f.referred_by, total: 0, recompenses: 0 };
+    parParrain[f.referred_by].total += 1;
+    if (f.referral_rewarded) parParrain[f.referred_by].recompenses += 1;
+  });
+  const top5Parrains = Object.values(parParrain)
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 5)
+    .map(p => ({ nom: nomParrain(p.phone), numero: masquerNumeroPawaPay(p.phone), total: p.total, recompenses: p.recompenses }));
+
+  const derniersFilleuls = filleulsActifs
+    .slice()
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+    .slice(0, 8)
+    .map(f => ({
+      date: new Date(f.created_at).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }),
+      boutiqueParrain: nomParrain(f.referred_by),
+      statut: f.referral_rewarded ? 'récompensé' : 'en attente'
+    }));
+
+  // Cohorte hebdomadaire (utilisée par la ligne "Parrainage" de RAPPORT) : mêmes règles que ci-dessus,
+  // bornées aux 7 derniers jours.
+  const depuis7j = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  const filleulsSemaineActifs = filleulsActifs.filter(f => new Date(f.created_at) >= depuis7j);
+  const filleulsSemaineTous = tousLesFilleuls.filter(f => new Date(f.created_at) >= depuis7j);
+  const nouveauxFilleulsSemaine = filleulsSemaineActifs.length;
+  const recompensesSemaineActifs = filleulsSemaineActifs.filter(f => f.referral_rewarded).length;
+  const recompensesSemaineTotal = filleulsSemaineTous.filter(f => f.referral_rewarded).length;
+  const recusOffertsSemaine = recompensesSemaineTotal * (REFERRAL_BONUS_PARRAIN + REFERRAL_BONUS_FILLEUL);
+
+  // Signal d'alerte : parrain ayant plus de 5 filleuls inscrits sur les 7 derniers jours.
+  const comptesRecents = {};
+  filleulsSemaineActifs.forEach(f => {
+    comptesRecents[f.referred_by] = (comptesRecents[f.referred_by] || 0) + 1;
+  });
+  const aSurveiller = Object.entries(comptesRecents)
+    .filter(([, n]) => n > 5)
+    .map(([phone]) => ({ nom: nomParrain(phone), numero: masquerNumeroPawaPay(phone) }));
+
+  return {
+    filleulsInscrits, recompensesActifs, enAttente, recusOfferts,
+    top5Parrains, derniersFilleuls, aSurveiller,
+    nouveauxFilleulsSemaine, recompensesSemaineActifs, recusOffertsSemaine
+  };
+}
+
+// Construit le message PARRAINAGES ; limiteDerniersFilleuls permet de raccourcir la liste des derniers
+// filleuls (seule section tronquée si le message dépasse 1024 caractères, voir l'appel dans PARRAINAGES).
+function construireMessageParrainages(stats, limiteDerniersFilleuls) {
+  let msg =
+    `*PARRAINAGE*\n\n` +
+    `Filleuls inscrits : ${stats.filleulsInscrits}\n` +
+    `Récompensés : ${stats.recompensesActifs}\n` +
+    `En attente du 1er reçu : ${stats.enAttente}\n` +
+    `Reçus offerts : ${stats.recusOfferts}\n`;
+
+  if (stats.aSurveiller.length > 0) {
+    msg += `\n*À surveiller* (plus de 5 filleuls en 7 jours)\n`;
+    msg += stats.aSurveiller
+      .map(p => `- ${p.nom} (${p.numero})`)
+      .join('\n');
+    msg += `\n`;
+  }
+
+  if (stats.top5Parrains.length > 0) {
+    msg += `\n*Top 5 parrains*\n`;
+    msg += stats.top5Parrains
+      .map(p => `- ${p.nom} (${p.numero}) : ${p.total} filleul(s), dont ${p.recompenses} récompensé(s)`)
+      .join('\n');
+    msg += `\n`;
+  }
+
+  const derniers = stats.derniersFilleuls.slice(0, limiteDerniersFilleuls);
+  if (derniers.length > 0) {
+    msg += `\n*Derniers filleuls*\n`;
+    msg += derniers
+      .map(f => `- ${f.date} · ${f.boutiqueParrain} · ${f.statut}`)
+      .join('\n');
+  }
+
+  return msg;
 }
 
 // 4. Demander le nom du client
@@ -1909,6 +2132,28 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
       ctx.fillText(text, x, y);
     }
 
+    // Même principe que dessinerNombreAjuste (réduit la police jusqu'à tailleMin pour tenir dans maxWidth),
+    // mais pour un texte (nom de boutique) plutôt qu'un montant : si le texte déborde encore à tailleMin,
+    // il est tronqué avec une ellipse ("…") plutôt que coupé net, pour ne jamais perdre silencieusement
+    // la fin du nom sans que ce soit visible.
+    function dessinerTexteAjusteAvecEllipse(ctx, text, x, y, maxWidth, taillePolice, taillePoliceMin, prefixePolice, famillePolice) {
+      let taille = taillePolice;
+      ctx.font = `${prefixePolice}${taille}px ${famillePolice}`;
+      while (taille > taillePoliceMin && ctx.measureText(text).width > maxWidth) {
+        taille -= 1;
+        ctx.font = `${prefixePolice}${taille}px ${famillePolice}`;
+      }
+
+      let texteAffiche = text;
+      if (ctx.measureText(texteAffiche).width > maxWidth) {
+        while (texteAffiche.length > 0 && ctx.measureText(texteAffiche + '…').width > maxWidth) {
+          texteAffiche = texteAffiche.slice(0, -1);
+        }
+        texteAffiche += '…';
+      }
+      ctx.fillText(texteAffiche, x, y);
+    }
+
     function drawRoundRect(ctx, x, y, w, h, r) {
       const radius = Math.min(r, w / 2, h / 2);
       ctx.beginPath();
@@ -2035,8 +2280,7 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = textePrincipal;
-    ctx.font = 'bold 34px Georgia, serif, Inter';
-    ctx.fillText(shopName.slice(0, 22), textStartX, headerTopY + 42, 430);
+    dessinerTexteAjusteAvecEllipse(ctx, shopName, textStartX, headerTopY + 42, 430, 34, 22, 'bold ', 'Georgia, serif, Inter');
 
     ctx.fillStyle = texteSecondaire;
     ctx.font = '20px sans-serif, Inter';
@@ -2436,7 +2680,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `- *CREDITS* : distribuer les 15 reçus gratuits du mois\n` +
         `- *RECHARGE <numéro> <quota>* : ajouter des reçus\n` +
         `- *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : suspendre ou réactiver\n` +
-        `- *RAPPORT* : rapport hebdomadaire`;
+        `- *RAPPORT* : rapport hebdomadaire\n` +
+        `- *PARRAINAGES* : vue d'ensemble du parrainage`;
 
       return await envoyerTexte(phone, adminMsg, phoneId);
     }
@@ -2497,6 +2742,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         .map(pack => `- ${pack} reçus : ${parPack[pack]}`)
         .join('\n');
 
+      const statsParrainage = await calculerStatsParrainage();
+
       const rapportMsg =
         `RAPPORT HEBDOMADAIRE (7 derniers jours)\n\n` +
         `1. Nouveaux inscrits : ${nouveauxInscrits || 0}\n` +
@@ -2506,9 +2753,26 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `5. Recharges pawaPay payées : ${(rechargesSemaine || []).length} pour ${montantTotal.toLocaleString('fr-FR')} FCFA` +
         (repartition ? `\n${repartition}` : '') + `\n` +
         `   Recharges manuelles validées : ${(rechargesManuellesSemaine || []).length} pour ${montantManuel.toLocaleString('fr-FR')} FCFA\n` +
-        `   Vendeurs distincts ayant payé : ${vendeursPayeurs.size}`;
+        `   Vendeurs distincts ayant payé : ${vendeursPayeurs.size}\n` +
+        `6. Parrainage : ${statsParrainage.nouveauxFilleulsSemaine} nouveau(x) filleul(s), ${statsParrainage.recompensesSemaineActifs} récompensé(s), ${statsParrainage.recusOffertsSemaine} reçus offerts`;
 
       return await envoyerTexte(phone, rapportMsg, phoneId);
+    }
+
+    if (textUpper === 'PARRAINAGES') {
+      const stats = await calculerStatsParrainage();
+
+      // Limite volontaire de 1024 caractères : si dépassée, on réduit la liste des derniers filleuls
+      // (la section la plus compressible, sans perte d'information sur les totaux ni le top 5) jusqu'à
+      // tenir dans la limite, au besoin jusqu'à la supprimer entièrement.
+      let limiteDerniersFilleuls = stats.derniersFilleuls.length;
+      let msg = construireMessageParrainages(stats, limiteDerniersFilleuls);
+      while (msg.length > 1024 && limiteDerniersFilleuls > 0) {
+        limiteDerniersFilleuls -= 1;
+        msg = construireMessageParrainages(stats, limiteDerniersFilleuls);
+      }
+
+      return await envoyerTexte(phone, msg, phoneId);
     }
 
     if (textUpper === 'CREDITS') {
@@ -2685,9 +2949,39 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     return await envoyerTexte(phone, MESSAGE_BIENVENUE_PRENOM, phoneId);
   }
 
+  // Nouveau prénom / nouvelle boutique saisis depuis PROFIL — vérifiés avant tout raccourci de commande
+  // générique (logo/langue/menu/aide/...), pour qu'un mot réservé tapé ici soit bien refusé par
+  // validerNouveauProfil plutôt que de faire sortir la conversation de cette étape.
+  if (conv && conv.step === 'EDIT_PROFILE_FIRST_NAME' && text) {
+    const r = validerNouveauProfil(text);
+    if (!r.valide) {
+      return await envoyerTexte(phone, t(user, 'edit_profile_invalid'), phoneId);
+    }
+    await supabase.from('users').update({ first_name: r.valeur }).eq('phone_number', user.phone_number);
+    await supabase.from('conversations').delete().eq('phone_number', phone);
+    return await envoyerTexte(phone, t(user, 'edit_profile_first_name_saved').replace('{valeur}', r.valeur), phoneId);
+  }
+
+  if (conv && conv.step === 'EDIT_PROFILE_SHOP_NAME' && text) {
+    const r = validerNouveauProfil(text);
+    if (!r.valide) {
+      return await envoyerTexte(phone, t(user, r.tropLong ? 'edit_profile_shop_name_too_long' : 'edit_profile_invalid'), phoneId);
+    }
+    await supabase.from('users').update({ shop_name: r.valeur }).eq('phone_number', user.phone_number);
+    await supabase.from('conversations').delete().eq('phone_number', phone);
+    return await envoyerTexte(phone, t(user, 'edit_profile_shop_name_saved').replace('{valeur}', r.valeur), phoneId);
+  }
+
   if (text && text.toLowerCase().trim() === 'logo') {
     await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_LOGO' });
     return await envoyerTexte(phone, t(user, 'logo_request'), phoneId);
+  }
+
+  if (text && ['profil', 'profile'].includes(text.toLowerCase().trim())) {
+    if (conv && ETAPES_VENTE_EN_COURS.includes(conv.step)) {
+      return await envoyerTexte(phone, t(user, 'cart_guard'), phoneId);
+    }
+    return await envoyerProfilVendeur(phone, user, phoneId);
   }
 
   // ------------------------------------------
@@ -2801,6 +3095,21 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     }
     if (interactiveId === 'btn_menu_help'){
       return await envoyerAide(phone, user, phoneId);
+    }
+
+    if (interactiveId === 'profil_first_name') {
+      await supabase.from('conversations').upsert({ phone_number: phone, step: 'EDIT_PROFILE_FIRST_NAME' });
+      return await envoyerTexte(phone, t(user, 'edit_profile_first_name_prompt'), phoneId);
+    }
+
+    if (interactiveId === 'profil_shop_name') {
+      await supabase.from('conversations').upsert({ phone_number: phone, step: 'EDIT_PROFILE_SHOP_NAME' });
+      return await envoyerTexte(phone, t(user, 'edit_profile_shop_name_prompt'), phoneId);
+    }
+
+    if (interactiveId === 'profil_logo') {
+      await supabase.from('conversations').upsert({ phone_number: phone, step: 'AWAITING_LOGO' });
+      return await envoyerTexte(phone, t(user, 'logo_request'), phoneId);
     }
 
     if (interactiveId === 'btn_client_default') {
@@ -3070,6 +3379,7 @@ if ((interactiveId === 'pawapay_mtn' || interactiveId === 'pawapay_orange') && P
   if (conv && conv.step === 'EDIT_SALE_CLIENT_NAME' && text) {
     return await afficherRecuEbauche(phone, user, conv.data.items, text.trim(), phoneId);
   }
+
     // ------------------------------------------
   // LOGO EN ATTENTE (commande LOGO, hors onboarding) : PASSER/SKIP sort de l'étape, sinon on attend une photo
   // ------------------------------------------
