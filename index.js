@@ -5,6 +5,7 @@ const path = require('path');
 const FormData = require('form-data');
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
 const { createClient } = require('@supabase/supabase-js');
+const QRCode = require('qrcode'); // carte de bienvenue (Lot I) : QR du lien de parrainage
 
 // Police embarquée (Inter, licence OFL, voir fonts/OFL.txt) : garantit les accents et les chiffres sur le
 // reçu même si Render ne dispose d'aucune police système correspondant aux familles demandées (Georgia,
@@ -14,6 +15,20 @@ try {
   GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'Inter-Bold.ttf'), 'Inter');
 } catch (err) {
   console.error("Police Inter non chargée (le reçu utilisera les polices système disponibles) :", err.message);
+}
+
+// Polices de la carte de bienvenue (Fraunces et Gelasio, licence OFL — voir fonts/OFL-Fraunces.txt et
+// fonts/OFL-Gelasio.txt). Embarquées en instances statiques (une par graisse/style) plutôt qu'en fichiers
+// variables : @napi-rs/canvas n'expose pas l'API d'axes variables de Pillow/FreeType utilisée par le
+// script Python de référence (set_variation_by_axes). Comme pour Inter ci-dessus, ce try/catch ne doit
+// jamais faire échouer le démarrage ni la génération du reçu : seule la carte de bienvenue en dépend.
+try {
+  GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'Fraunces-Bold.ttf'), 'Fraunces');
+  GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'Fraunces-MediumItalic.ttf'), 'Fraunces');
+  GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'Gelasio-Regular.ttf'), 'Gelasio');
+  GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'Gelasio-Bold.ttf'), 'Gelasio');
+} catch (err) {
+  console.error("Polices Fraunces/Gelasio non chargées (la carte de bienvenue utilisera les polices système disponibles) :", err.message);
 }
 const BRAINIACS_ICON_B64 = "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";
 let brainiacsIconImg = null; // mis en cache après le premier chargement
@@ -70,6 +85,7 @@ const TEMPLATE_ADMIN_NOUVEAU_VENDEUR = process.env.TEMPLATE_ADMIN_NOUVEAU_VENDEU
 const TEMPLATE_BONUS_PARRAINAGE = process.env.TEMPLATE_BONUS_PARRAINAGE || 'bt_bonus_parrainage';
 const TEMPLATE_RECHARGE_CONFIRMEE = process.env.TEMPLATE_RECHARGE_CONFIRMEE || 'bt_recharge_confirmee';
 const TEMPLATE_CREDIT_MENSUEL = process.env.TEMPLATE_CREDIT_MENSUEL || 'bt_credit_mensuel';
+const TEMPLATE_CARTE_BIENVENUE = process.env.TEMPLATE_CARTE_BIENVENUE || 'bt_carte_bienvenue';
 const MESSAGE_COMPTE_SUSPENDU_FR = "Ton compte est suspendu." + (SUPPORT_CONTACT ? `\nSi tu penses que c'est une erreur, écris-nous ici : ${SUPPORT_CONTACT}` : '');
 const MESSAGE_COMPTE_SUSPENDU_EN = "Your account is suspended." + (SUPPORT_CONTACT ? `\nIf you think this is a mistake, write to us here: ${SUPPORT_CONTACT}` : '');
 function messageCompteSuspendu(user) {
@@ -217,6 +233,8 @@ const translations = {
     referral_welcome_bonus: "*Bonus de bienvenue* : +{bonus} reçus offerts grâce à ton parrain. 🎉\nTu as maintenant *{solde}*.",
     admin_nouveau_vendeur: "*Nouveau vendeur*\n{boutique}\n{numero}{parraine}",
     monthly_credit_notification: "Ton crédit gratuit du mois est arrivé, {name}. +{quota} reçus offerts : tu as maintenant *{total} reçus*. Bonne vente !",
+    welcome_card_caption: "{boutique} est sur B-Ticket : chaque achat a son reçu. 🧾 Rejoins-nous et démarre avec {quota} reçus offerts : {lien}",
+    welcome_card_message_vendeur: "🎉 Bienvenue {name} ! Ta carte B-Ticket est prête.\n\nTransfère-la à ta communauté : tes clients, tes groupes WhatsApp, les autres vendeurs que tu connais. Ton lien est déjà dans sa légende.\n\nChaque vendeur qui s'inscrit avec ton lien te fait gagner {bonusParrain} reçus dès son premier reçu.\n\nBesoin d'aide ? Écris-nous : https://wa.me/237692309828\n\nOn est ensemble.",
 
     logo_save_error: "Je n'ai pas pu enregistrer ton logo. Réessaie.",
     logo_fetch_error: "Je n'ai pas pu récupérer ton image. Réessaie.",
@@ -370,6 +388,8 @@ const translations = {
     referral_bonus_parrain: "*{boutique}* joined B-Ticket thanks to you. 🎉\n+{bonus} free receipts: you now have *{total} receipts*.\nWe're in this together.",
     referral_welcome_bonus: "*Welcome bonus*: +{bonus} free receipts thanks to your referrer. 🎉\nYou now have *{solde}*.",
     monthly_credit_notification: "Your free monthly credit has arrived, {name}. +{quota} free receipts: you now have *{total} receipts*. Happy selling!",
+    welcome_card_caption: "{boutique} is on B-Ticket: every purchase gets a receipt. 🧾 Join us and start with {quota} free receipts: {lien}",
+    welcome_card_message_vendeur: "🎉 Welcome {name}! Your B-Ticket card is ready.\n\nForward it to your community: your customers, your WhatsApp groups, other sellers you know. Your link is already in its caption.\n\nEvery seller who signs up with your link earns you {bonusParrain} receipts as soon as they make their first receipt.\n\nNeed help? Write to us: https://wa.me/237692309828\n\nWe're in this together.",
 
     logo_save_error: "I couldn't save your logo. Try again.",
     logo_fetch_error: "I couldn't retrieve your image. Try again.",
@@ -541,14 +561,35 @@ async function envoyerBoutonUnique(to, text, boutonId, boutonTitre, phoneId) {
   }
 }
 
+// Image déjà téléversée (id média Meta) avec légende, en message libre — utilisé par
+// envoyerNotificationFiable quand options.imageMediaId est fourni (carte de bienvenue). Ne réutilise pas
+// l'appel équivalent déjà inline dans genererEtEnvoyerRecu pour le reçu : signalé en fin de réponse comme
+// petite duplication plutôt que refactoré sans qu'on le demande (voir CLAUDE.md, règle 1).
+async function envoyerImageAvecLegende(to, mediaId, caption, phoneId) {
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'image', image: { id: mediaId, caption } },
+      { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}` } }
+    );
+    return true;
+  } catch (err) {
+    console.error("Erreur envoyerImageAvecLegende:", err.response ? err.response.data : err.message);
+    return false;
+  }
+}
+
 // Envoie un modèle Meta approuvé (obligatoire hors de la fenêtre de session de 24h). parametres est un
 // tableau de valeurs pour {{1}}, {{2}}, {{3}}... dans l'ordre ; boutonPayload, si fourni, remplit le
-// quick reply du modèle (sous-entend que le modèle a été créé avec un bouton quick reply en position 0).
-async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, boutonPayload) {
+// quick reply du modèle (sous-entend que le modèle a été créé avec un bouton quick reply en position 0) ;
+// headerImageId, si fourni, remplit l'en-tête image du modèle (id média Meta déjà téléversé).
+async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, boutonPayload, headerImageId) {
   try {
-    const components = [
-      { type: 'body', parameters: (parametres || []).map(p => ({ type: 'text', text: String(p) })) }
-    ];
+    const components = [];
+    if (headerImageId) {
+      components.push({ type: 'header', parameters: [{ type: 'image', image: { id: headerImageId } }] });
+    }
+    components.push({ type: 'body', parameters: (parametres || []).map(p => ({ type: 'text', text: String(p) })) });
     if (boutonPayload) {
       components.push({
         type: 'button',
@@ -594,19 +635,29 @@ async function envoyerModeleMeta(to, phoneId, nomModele, lang, parametres, bouto
 //   parametresModele  — tableau de valeurs pour {{1}}, {{2}}, {{3}}... du modèle
 //   boutonPayload     — id du bouton (quick reply en modèle, bouton classique en libre), optionnel
 //   boutonLibreTitre  — libellé du bouton côté message libre, optionnel (ignoré si boutonPayload absent)
+//   imageMediaId      — id média Meta déjà téléversé (uploaderMediaWhatsApp) : image+légende en message
+//                        libre, en-tête image du modèle sinon. Optionnel (carte de bienvenue).
+//   forcerLibre       — ignore la vérification de la fenêtre de 24h et envoie toujours en message libre.
+//                        Réservé aux appels où l'appelant sait avec certitude que le destinataire vient
+//                        d'écrire (ex. juste après son inscription) — jamais pour un envoi différé/en masse.
 async function envoyerNotificationFiable(phoneDestinataire, destinataireUser, options, phoneId) {
   const lang = (destinataireUser && destinataireUser.language === 'en') ? 'en' : 'fr';
-  const { cleTexte, remplacements, nomModele, parametresModele, boutonPayload, boutonLibreTitre } = options;
+  const { cleTexte, remplacements, nomModele, parametresModele, boutonPayload, boutonLibreTitre, imageMediaId, forcerLibre } = options;
 
   let texte = t(destinataireUser, cleTexte);
   (remplacements || []).forEach(([cle, valeur]) => { texte = texte.replace(cle, valeur); });
 
-  const envoyerEnLibre = () => (boutonPayload && boutonLibreTitre)
-    ? envoyerBoutonUnique(phoneDestinataire, texte, boutonPayload, boutonLibreTitre, phoneId)
-    : envoyerTexte(phoneDestinataire, texte, phoneId);
+  const envoyerEnLibre = () => {
+    if (imageMediaId) {
+      return envoyerImageAvecLegende(phoneDestinataire, imageMediaId, texte, phoneId);
+    }
+    return (boutonPayload && boutonLibreTitre)
+      ? envoyerBoutonUnique(phoneDestinataire, texte, boutonPayload, boutonLibreTitre, phoneId)
+      : envoyerTexte(phoneDestinataire, texte, phoneId);
+  };
 
   let dansLaFenetre = true;
-  if (TEMPLATES_ENABLED) {
+  if (TEMPLATES_ENABLED && !forcerLibre) {
     const { data: destinataire } = await supabase.from('users').select('last_inbound_at').eq('phone_number', phoneDestinataire).single();
     dansLaFenetre = !!(destinataire && destinataire.last_inbound_at &&
       (Date.now() - new Date(destinataire.last_inbound_at).getTime()) < 23 * 60 * 60 * 1000);
@@ -614,7 +665,7 @@ async function envoyerNotificationFiable(phoneDestinataire, destinataireUser, op
 
   const succes = dansLaFenetre
     ? await envoyerEnLibre()
-    : await envoyerModeleMeta(phoneDestinataire, phoneId, nomModele, lang, parametresModele, boutonPayload);
+    : await envoyerModeleMeta(phoneDestinataire, phoneId, nomModele, lang, parametresModele, boutonPayload, imageMediaId);
 
   if (!succes) {
     console.error(`[notification] échec (${dansLaFenetre ? 'message libre' : 'modèle ' + nomModele}) vers ${masquerNumeroPawaPay(phoneDestinataire)} — ${cleTexte}`);
@@ -1014,6 +1065,32 @@ async function executerCreditsMensuels(currentMonth, phones, phoneId) {
       }, phoneId);
     }
   }
+}
+
+// Aperçu de la commande CARTE (carte de bienvenue, Lot I) — vendeurs non bloqués qui ne l'ont pas encore
+// reçue. Pagine comme les autres lectures admin (voir lireToutesLesLignes) pour ne jamais s'arrêter
+// silencieusement à 1000 lignes.
+async function previsualiserCarteBienvenue() {
+  const users = await lireToutesLesLignes((from, to) =>
+    supabase.from('users').select('phone_number').eq('is_approved', true).is('welcome_card_sent_at', null).range(from, to)
+  );
+  return { count: users.length, phones: users.map(u => u.phone_number) };
+}
+
+// Envoie la carte de bienvenue en masse (commande CARTE). Une par une, jamais en parallèle (mémoire
+// limitée de Render — précision #4), avec une courte pause entre deux envois ; exclut les comptes
+// bloqués ou déjà envoyés en relisant chaque vendeur juste avant son envoi (évite d'agir sur un état
+// devenu obsolète si l'aperçu date d'un moment plus tôt).
+async function executerEnvoiCartesBienvenue(phones, phoneId) {
+  let envoyees = 0;
+  for (const phone of phones) {
+    const { data: u } = await supabase.from('users').select('*').eq('phone_number', phone).single();
+    if (!u || !u.is_approved || u.welcome_card_sent_at) continue;
+    const ok = await envoyerCarteBienvenue(phone, u, phoneId);
+    if (ok) envoyees += 1;
+    await new Promise(resolve => setTimeout(resolve, 1200));
+  }
+  return envoyees;
 }
 
 // Lit toutes les lignes d'une requête Supabase par tranches de 1000 (l'API s'arrête silencieusement à 1000
@@ -2057,6 +2134,16 @@ async function approuverVendeur(targetPhone, baseQuota, phoneId) {
   await envoyerTexte(targetPhone, t(targetUser, 'congrats_approved').replace('{quota}', baseQuota), phoneId);
   await envoyerTexte(targetPhone, t(targetUser, 'guide_usage'), phoneId);
 
+  // Carte de bienvenue (Lot I) : jamais bloquante pour l'inscription (voir précision #2) — envoyerCarteBienvenue
+  // a déjà son propre try/catch, celui-ci est une seconde protection si un bug imprévu s'y glissait quand même.
+  // forcerLibre=true : approuverVendeur n'est appelée qu'à l'inscription (seul appel existant), le vendeur
+  // vient donc forcément d'écrire — jamais via le modèle Meta ici, quel que soit TEMPLATES_ENABLED.
+  try {
+    await envoyerCarteBienvenue(targetPhone, targetUser, phoneId, true);
+  } catch (err) {
+    console.error(`[carte_bienvenue] erreur imprévue pour ${masquerNumeroPawaPay(targetPhone)} :`, err.message);
+  }
+
   return { welcomeQuota: baseQuota };
 }
 
@@ -2073,7 +2160,12 @@ async function finaliserInscriptionVendeur(phone, firstName, shopName, referredB
     receipt_quota: 0,
     referred_by: referredBy || null,
     language: language || 'fr',
-    ad_source_id: adSourceId || null
+    ad_source_id: adSourceId || null,
+    // Le vendeur vient littéralement d'écrire (c'est cette conversation qui finalise l'inscription) : sans
+    // ça, last_inbound_at reste vide (la mise à jour générique du webhook ne touche aucune ligne tant que
+    // ce compte n'existe pas encore), et envoyerNotificationFiable croit la fenêtre de 24h fermée juste
+    // après l'inscription — envoie alors la carte de bienvenue via le modèle Meta au lieu du message libre.
+    last_inbound_at: new Date().toISOString()
   }]);
   await supabase.from('conversations').delete().eq('phone_number', phone);
 
@@ -2625,6 +2717,644 @@ async function genererEtEnvoyerRecu(phone, user, items, clientName, phoneId) {
 }
 
 // ==========================================
+// CARTE DE BIENVENUE (Lot I) — image personnalisée envoyée après l'inscription, pour le statut WhatsApp
+// du vendeur ("chaque achat a son reçu"). Référence visuelle : generer_carte.py / cards.py fournis par Nono.
+// ==========================================
+
+// Couleurs reprises du reçu (voir CLAUDE.md : encre, ambre, papier) + deux teintes propres à la carte.
+const CARTE_VERT = '#015E54';
+const CARTE_VERT_FONCE = '#003E38';
+const CARTE_AMBRE = '#F2A63A';
+const CARTE_CREME = '#FBF6EC';
+const CARTE_ENCRE = '#0F2622';
+
+const CARTE_LARGEUR = 1080;
+const CARTE_FORMATS = { statut: 1920, post: 1350 };
+// Format envoyé automatiquement après l'inscription et par la commande CARTE (retouche : post par défaut,
+// statut reste disponible dans le code pour qui voudrait l'utiliser ailleurs).
+const CARTE_FORMAT_DEFAUT = 'post';
+
+const CARTE_TEXTES = {
+  fr: { accroche: "C'EST OFFICIEL", sousTitre: "Tu paies, tu reçois ta preuve.", etiquetteQr: "TU VENDS AUSSI ?", appelAction: "Scanne et commence avec 15 reçus offerts" },
+  en: { accroche: "IT'S OFFICIAL", sousTitre: "You pay, you get your proof.", etiquetteQr: "YOU SELL TOO?", appelAction: "Scan and start with 15 free receipts" }
+};
+
+// Mots par lesquels un nom de boutique "générique" commence : ni répétés après "Chez" dans le titre
+// (voir genererTitreCarteBienvenue), ni gardés dans les initiales du reçu miniature.
+const CARTE_MOTS_GENERIQUES = [
+  'boutique', 'quincaillerie', 'salon', 'pharmacie', 'ets', 'restaurant', 'librairie', 'papeterie',
+  'épicerie', 'boulangerie', 'atelier', 'société', 'établissements', 'alimentation', 'supermarché',
+  'cosmétiques', 'couture'
+];
+
+function carteMotDebut(nom) {
+  return (nom.trim().split(/\s+/)[0] || '').toLowerCase().replace(/[.:,]+$/, '');
+}
+
+// Titre de la carte. Ne répète jamais "Chez"/"At" si le nom commence déjà par ce mot ; pour un nom qui
+// commence par un mot générique (Boutique, Librairie…), ne met jamais "Chez" devant ("Chez Boutique X"
+// sonnerait faux) : "{boutique} : chaque achat a son reçu." en FR, "{boutique}: every purchase gets a
+// receipt." en EN (confirmé dans les deux langues).
+function genererTitreCarteBienvenue(shopName, lang) {
+  const nom = (shopName || '').trim();
+  const premierMot = carteMotDebut(nom);
+  const estGenerique = CARTE_MOTS_GENERIQUES.includes(premierMot);
+
+  if (lang === 'en') {
+    if (premierMot === 'chez' || premierMot === 'at' || estGenerique) {
+      return `${nom}: every purchase gets a receipt.`;
+    }
+    return `At ${nom}, every purchase gets a receipt.`;
+  }
+  if (premierMot === 'chez') return `${nom}, chaque achat a son reçu.`;
+  if (estGenerique) return `${nom} : chaque achat a son reçu.`;
+  return `Chez ${nom}, chaque achat a son reçu.`;
+}
+
+// Initiales du reçu miniature (2 lettres maximum) : on retire d'abord "Chez" ou le mot générique de
+// tête, puis on prend la première lettre des deux premiers mots utiles restants (ex. "Univers Mode" →
+// "UM"), ou les deux premières lettres du seul mot restant s'il n'y en a qu'un (ex. "Fatou" → "FA",
+// "Prestige" → "PR").
+function deriverInitialesCarteBienvenue(shopName) {
+  const nomBrut = (shopName || '').trim();
+  let mots = nomBrut.split(/\s+/).filter(Boolean);
+  const premierMot = carteMotDebut(nomBrut);
+  if (mots.length > 1 && (premierMot === 'chez' || CARTE_MOTS_GENERIQUES.includes(premierMot))) {
+    mots = mots.slice(1);
+  }
+  if (mots.length === 0) return 'BT';
+  if (mots.length === 1) {
+    const lettres = mots[0].replace(/[^A-Za-zÀ-ÖØ-öø-ÿ]/g, '');
+    return (lettres.slice(0, 2) || 'BT').toUpperCase();
+  }
+  return ((mots[0][0] || '') + (mots[1][0] || '')).toUpperCase();
+}
+
+function carteDrawRoundRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+// Coche vectorielle (voir dessinerCoche du reçu) : évite de dépendre d'un glyphe "✓" absent des polices embarquées.
+function carteDessinerCoche(ctx, x0, y0, taille, couleur, epaisseur) {
+  ctx.save();
+  ctx.strokeStyle = couleur;
+  ctx.lineWidth = epaisseur;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x0, y0 + taille * 0.5);
+  ctx.lineTo(x0 + taille * 0.38, y0 + taille * 0.85);
+  ctx.lineTo(x0 + taille * 1.0, y0 + taille * 0.12);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function carteWrap(ctx, text, maxWidth) {
+  const mots = text.split(' ');
+  const lignes = [];
+  let courante = '';
+  for (const mot of mots) {
+    const essai = courante ? `${courante} ${mot}` : mot;
+    if (ctx.measureText(essai).width <= maxWidth) {
+      courante = essai;
+    } else {
+      if (courante) lignes.push(courante);
+      courante = mot;
+    }
+  }
+  if (courante) lignes.push(courante);
+  return lignes;
+}
+
+function carteDessinerTexteMultiligne(ctx, text, x, y, maxWidth, lineHeight) {
+  let yy = y;
+  for (const ligne of carteWrap(ctx, text, maxWidth)) {
+    ctx.fillText(ligne, x, yy);
+    yy += lineHeight;
+  }
+  return yy;
+}
+
+// Reproduit headline_font() du script de référence : la plus grande taille (dans la plage donnée) pour
+// laquelle le titre tient en au plus maxLignes lignes, en Fraunces gras.
+function carteChoisirTaillePolice(ctx, text, maxWidth, maxLignes, tailleMax, tailleMin) {
+  for (let taille = tailleMax; taille > tailleMin; taille -= 4) {
+    ctx.font = `bold ${taille}px Fraunces`;
+    if (carteWrap(ctx, text, maxWidth).length <= maxLignes) return taille;
+  }
+  return tailleMin;
+}
+
+// Petite marque "B·Ticket" (celle du bot, pas la boutique du vendeur) en haut de la carte.
+function carteDessinerLogoMarque(ctx, x, y) {
+  const w = 206, h = 72;
+  ctx.fillStyle = CARTE_VERT;
+  carteDrawRoundRect(ctx, x, y, w, h, h / 2);
+  ctx.fill();
+  ctx.fillStyle = CARTE_AMBRE;
+  ctx.font = 'bold 32px Gelasio';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('B', x + 22, y + h / 2);
+  ctx.strokeStyle = 'rgba(251, 246, 236, 0.5)';
+  ctx.lineWidth = 2;
+  for (let yy = y + 14; yy < y + h - 14; yy += 9) {
+    ctx.beginPath();
+    ctx.moveTo(x + 58, yy);
+    ctx.lineTo(x + 58, yy + 4);
+    ctx.stroke();
+  }
+  ctx.fillStyle = CARTE_CREME;
+  ctx.fillText('Ticket', x + 70, y + h / 2);
+  ctx.textBaseline = 'alphabetic';
+}
+
+// Hauteur du mini-reçu pour une largeur donnée : le cadre "MONTANT TOTAL RÉGLÉ" se termine à 366 (unité
+// de référence 560px, voir S() ci-dessous) + ~40px de marge basse — on raccourcit la feuille elle-même
+// (moins de blanc vide en dessous), pas son contenu, qui reste à la même échelle.
+function carteHauteurMiniRecu(largeur) {
+  return Math.round(largeur * (406 / 560));
+}
+
+// Position du bas de l'encadré "MONTANT TOTAL RÉGLÉ" (bas du vrai contenu, avant la marge/le fondu), pour
+// une largeur donnée — sert à placer le reçu derrière le ticket sans jamais cacher ce contenu.
+function carteContenuOffsetMiniRecu(largeur) {
+  return Math.round(largeur * (366 / 560));
+}
+
+// Mini reçu B-Ticket (voir receipt() du script de référence) : carré initiales, bandeau ambre, pastille
+// PAYÉ, un article, total encadré. Pas de logo vendeur ici (exemple générique, cf. LISEZ-MOI : reçu
+// d'illustration fixe sauf boutique/initiales).
+function carteDessinerMiniRecu(shopName, initiales, lang, largeur) {
+  const fr = lang !== 'en';
+  const hauteur = carteHauteurMiniRecu(largeur);
+  const canvas = createCanvas(largeur, hauteur);
+  const ctx = canvas.getContext('2d');
+  const s = largeur / 560;
+  const S = (v) => Math.round(v * s);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, largeur, hauteur);
+
+  ctx.fillStyle = CARTE_VERT;
+  carteDrawRoundRect(ctx, S(24), S(24), S(52), S(52), S(10));
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `bold ${initiales.length <= 2 ? S(20) : S(16)}px Inter`;
+  ctx.fillText(initiales, S(50), S(50));
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  ctx.strokeStyle = CARTE_AMBRE;
+  ctx.lineWidth = Math.max(2, S(3));
+  ctx.beginPath();
+  ctx.moveTo(S(36), S(66));
+  ctx.lineTo(S(64), S(66));
+  ctx.stroke();
+
+  const nomAffiche = (shopName || 'BOUTIQUE').toUpperCase();
+  let tailleNom = S(21);
+  ctx.font = `bold ${tailleNom}px Inter`;
+  while (ctx.measureText(nomAffiche).width > S(300) && tailleNom > S(12)) {
+    tailleNom -= 1;
+    ctx.font = `bold ${tailleNom}px Inter`;
+  }
+  let nomAffiche2 = nomAffiche;
+  if (ctx.measureText(nomAffiche2).width > S(300)) {
+    while (nomAffiche2.length > 0 && ctx.measureText(nomAffiche2 + '…').width > S(300)) {
+      nomAffiche2 = nomAffiche2.slice(0, -1);
+    }
+    nomAffiche2 += '…';
+  }
+  ctx.fillStyle = CARTE_ENCRE;
+  ctx.fillText(nomAffiche2, S(90), S(30) + Math.round(tailleNom * 0.8));
+
+  ctx.font = `${S(13)}px Inter`;
+  ctx.fillStyle = 'rgb(90, 100, 98)';
+  ctx.fillText(fr ? 'Reçu de paiement' : 'Payment receipt', S(90), S(58) + S(10));
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = CARTE_VERT;
+  ctx.font = `bold ${S(22)}px Inter`;
+  ctx.fillText(fr ? 'REÇU' : 'RECEIPT', largeur - S(24), S(30) + S(16));
+  ctx.fillStyle = CARTE_ENCRE;
+  ctx.font = `bold ${S(12)}px Inter`;
+  ctx.fillText('N° #BT-000001', largeur - S(24), S(58) + S(9));
+  ctx.textAlign = 'left';
+
+  ctx.strokeStyle = 'rgb(225, 220, 210)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(S(24), S(96));
+  ctx.lineTo(largeur - S(24), S(96));
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgb(246, 242, 234)';
+  carteDrawRoundRect(ctx, S(24), S(110), largeur - S(48), S(56), S(10));
+  ctx.fill();
+  ctx.fillStyle = 'rgb(120, 125, 120)';
+  ctx.font = `bold ${S(10)}px Inter`;
+  ctx.fillText(fr ? 'CLIENT' : 'CUSTOMER', S(40), S(120) + S(9));
+  ctx.fillStyle = CARTE_ENCRE;
+  ctx.font = `bold ${S(17)}px Inter`;
+  ctx.fillText(fr ? 'Ma cliente' : 'My customer', S(40), S(136) + S(13));
+
+  const pw = S(84);
+  const px0 = largeur - S(40) - pw;
+  ctx.strokeStyle = CARTE_VERT;
+  ctx.lineWidth = 2;
+  carteDrawRoundRect(ctx, px0, S(126), pw, S(26), S(13));
+  ctx.stroke();
+  carteDessinerCoche(ctx, px0 + S(14), S(132), S(13), CARTE_VERT, Math.max(2, S(2)));
+  ctx.fillStyle = CARTE_VERT;
+  ctx.font = `bold ${S(12)}px Inter`;
+  ctx.fillText(fr ? 'PAYÉ' : 'PAID', px0 + S(32), S(139) + S(4));
+
+  const y = S(186);
+  const cols = [S(40), S(300), S(400), largeur - S(40)];
+  const heads = fr ? ['DÉSIGNATION', 'QTÉ', 'PRIX UNIT.', 'TOTAL'] : ['ITEM', 'QTY', 'UNIT PRICE', 'TOTAL'];
+  ctx.fillStyle = 'rgb(90, 100, 98)';
+  ctx.font = `bold ${S(10)}px Inter`;
+  heads.forEach((texte, i) => {
+    ctx.textAlign = i === 3 ? 'right' : 'left';
+    ctx.fillText(texte, cols[i], y);
+  });
+  ctx.textAlign = 'left';
+  ctx.strokeStyle = CARTE_VERT;
+  ctx.lineWidth = Math.max(2, S(3));
+  ctx.beginPath();
+  ctx.moveTo(S(24), y + S(18));
+  ctx.lineTo(largeur - S(24), y + S(18));
+  ctx.stroke();
+
+  const yRow = y + S(32);
+  const row = [fr ? 'Article' : 'Item', '1', '5 000', '5 000'];
+  ctx.fillStyle = CARTE_ENCRE;
+  row.forEach((texte, i) => {
+    ctx.textAlign = i === 3 ? 'right' : 'left';
+    ctx.font = `${i === 0 || i === 3 ? 'bold ' : ''}${S(15)}px Inter`;
+    ctx.fillText(texte, cols[i], yRow);
+  });
+  ctx.textAlign = 'left';
+  ctx.strokeStyle = 'rgb(225, 220, 210)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(S(24), yRow + S(30));
+  ctx.lineTo(largeur - S(24), yRow + S(30));
+  ctx.stroke();
+
+  const bx0 = largeur - S(250);
+  ctx.fillStyle = 'rgb(246, 242, 234)';
+  carteDrawRoundRect(ctx, bx0, S(300), largeur - S(24) - bx0, S(66), S(10));
+  ctx.fill();
+  ctx.fillStyle = 'rgb(90, 100, 98)';
+  ctx.font = `bold ${S(10)}px Inter`;
+  ctx.fillText(fr ? 'MONTANT TOTAL RÉGLÉ' : 'TOTAL AMOUNT PAID', bx0 + S(16), S(310) + S(9));
+  ctx.textAlign = 'right';
+  ctx.fillStyle = CARTE_VERT;
+  ctx.font = `bold ${S(22)}px Inter`;
+  ctx.fillText('5 000 FCFA', largeur - S(40), S(352) + S(8));
+  ctx.textAlign = 'left';
+
+  // Léger dégradé qui estompe le bas de la feuille (vers transparent) : le reçu est placé derrière le
+  // ticket (voir genererImageCarteBienvenue) et dépasse parfois légèrement sur ses côtés à cause de
+  // l'inclinaison — ce fondu évite une coupure nette du papier blanc là où il n'est pas couvert. Ne
+  // commence jamais avant S(366) (bas de l'encadré "MONTANT TOTAL RÉGLÉ") : le montant doit rester net,
+  // jamais même légèrement assombri par le fondu.
+  const degradeDebut = S(366);
+  if (degradeDebut < hauteur) {
+    const degrade = ctx.createLinearGradient(0, degradeDebut, 0, hauteur);
+    degrade.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    degrade.addColorStop(1, 'rgba(0, 0, 0, 1)');
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = degrade;
+    ctx.fillRect(0, degradeDebut, largeur, hauteur - degradeDebut);
+    ctx.restore();
+  }
+
+  return canvas;
+}
+
+// Fond (dégradé ambre + grain papier) : identique pour tous les vendeurs, ne dépend que du format — donc
+// calculé une seule fois par format et mis en cache (voir précision #3 : objectif < 2s par carte générée).
+const carteFondCache = {};
+function obtenirFondCarteBienvenue(hauteur) {
+  if (carteFondCache[hauteur]) return carteFondCache[hauteur];
+
+  const canvas = createCanvas(CARTE_LARGEUR, hauteur);
+  const ctx = canvas.getContext('2d');
+
+  const degrade = ctx.createLinearGradient(0, 0, 0, hauteur);
+  degrade.addColorStop(0, 'rgb(246, 182, 88)');
+  degrade.addColorStop(1, 'rgb(230, 146, 40)');
+  ctx.fillStyle = degrade;
+  ctx.fillRect(0, 0, CARTE_LARGEUR, hauteur);
+
+  // Grain léger (texture papier), reproduit grain() du script de référence par un bruit semi-transparent.
+  const bruit = ctx.createImageData(CARTE_LARGEUR, hauteur);
+  for (let i = 0; i < bruit.data.length; i += 4) {
+    const v = Math.floor(Math.random() * 256);
+    bruit.data[i] = v; bruit.data[i + 1] = v; bruit.data[i + 2] = v; bruit.data[i + 3] = 255;
+  }
+  const canvasBruit = createCanvas(CARTE_LARGEUR, hauteur);
+  canvasBruit.getContext('2d').putImageData(bruit, 0, 0);
+  ctx.save();
+  ctx.globalAlpha = 0.035;
+  ctx.drawImage(canvasBruit, 0, 0);
+  ctx.restore();
+
+  carteFondCache[hauteur] = canvas;
+  return canvas;
+}
+
+// Ticket du bas (QR de parrainage + accroche) : rectangle arrondi à encoches semi-circulaires, comme un
+// vrai ticket détaché. qrImage est optionnel (voir précision #4 : pas de faux QR si BOT_WHATSAPP_NUMBER
+// est vide — le ticket est alors dessiné sans QR, texte recentré).
+function carteDessinerTicket(ctx, x, y, w, h, qrImage, etiquette, texteAppel, fondCanvas) {
+  const r = 28, encoche = 26;
+  const tracerForme = () => {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  };
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 30, 26, 0.4)';
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetY = 9;
+  tracerForme();
+  ctx.fillStyle = CARTE_VERT;
+  ctx.fill();
+  ctx.restore();
+
+  // Encoches : révèlent le fond de la carte à mi-hauteur, gauche et droite (ticket "détaché"). Le canvas
+  // n'a pas de calques : un "destination-out" ici effacerait vers du transparent (aplati en noir/blanc à
+  // l'export), pas vers le dégradé déjà dessiné dessous. On redessine donc le fond déjà calculé
+  // (obtenirFondCarteBienvenue), restreint à ces deux cercles par un clip.
+  if (fondCanvas) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y + h / 2, encoche, 0, Math.PI * 2);
+    ctx.arc(x + w, y + h / 2, encoche, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(fondCanvas, 0, 0);
+    ctx.restore();
+  }
+
+  ctx.save();
+  tracerForme();
+  ctx.clip();
+
+  let curseurX = x + 40;
+  if (qrImage) {
+    // Taille du QR dérivée de la hauteur réelle du ticket (h peut être réduite en format post, voir
+    // genererImageCarteBienvenue) : garde toujours 24px de marge en haut et en bas du cadre blanc, sur
+    // tous les formats, plutôt qu'une taille fixe qui débordait du ticket quand h rétrécissait.
+    const margeQr = 24;
+    const q = Math.max(150, h - 2 * margeQr - 20);
+    const qrTop = y + margeQr;
+    ctx.fillStyle = '#FFFFFF';
+    carteDrawRoundRect(ctx, x + 40, qrTop, q + 20, q + 20, 16);
+    ctx.fill();
+    ctx.drawImage(qrImage, x + 50, qrTop + 10, q, q);
+    curseurX = x + 40 + q + 60;
+    ctx.strokeStyle = CARTE_AMBRE;
+    ctx.lineWidth = 3;
+    for (let yy = y + 36; yy < y + h - 36; yy += 16) {
+      ctx.beginPath();
+      ctx.moveTo(curseurX - 20, yy);
+      ctx.lineTo(curseurX - 20, yy + 8);
+      ctx.stroke();
+    }
+  }
+
+  // Centre verticalement le bloc étiquette + accroche dans la hauteur du ticket (h), plutôt que des
+  // décalages fixes depuis le haut : topPad/ligneHauteur reprennent les proportions de l'ancien calcul
+  // (étiquette à +70, première ligne d'accroche à +118, soit un pas de 48px) pour le même rendu visuel
+  // quand le texte tient en une ligne, mais le bloc entier se recentre si l'accroche s'étend sur 2 lignes.
+  const largeurTexteDispo = x + w - curseurX - 30;
+  ctx.font = 'bold 44px Fraunces';
+  const lignesAppel = carteWrap(ctx, texteAppel, largeurTexteDispo);
+  const topPad = 30;
+  const ligneHauteur = 48;
+  const hauteurBloc = topPad + (1 + lignesAppel.length) * ligneHauteur;
+  const yBlocHaut = y + (h - hauteurBloc) / 2;
+
+  ctx.fillStyle = 'rgb(170, 210, 200)';
+  ctx.font = '28px Inter';
+  const yEtiquette = yBlocHaut + topPad;
+  ctx.fillText(etiquette, curseurX, yEtiquette);
+
+  ctx.fillStyle = CARTE_CREME;
+  ctx.font = 'bold 44px Fraunces';
+  carteDessinerTexteMultiligne(ctx, texteAppel, curseurX, yEtiquette + ligneHauteur, largeurTexteDispo, ligneHauteur);
+
+  ctx.restore();
+}
+
+// Compose la carte complète pour un format donné et renvoie son Buffer, au format le plus léger possible
+// (JPEG qualité ~88, ou PNG si plus léger que 500 Ko — voir précision #3 : connexions faibles).
+async function genererImageCarteBienvenue(shopName, qrData, lang, format) {
+  const hauteur = CARTE_FORMATS[format] || CARTE_FORMATS.statut;
+  const estStatut = hauteur === CARTE_FORMATS.statut;
+  const largeur = CARTE_LARGEUR;
+  const texte = CARTE_TEXTES[lang === 'en' ? 'en' : 'fr'];
+  const haut = estStatut ? 150 : 70;
+  // Format statut : ~200px réservés en bas (zone couverte par l'interface du statut WhatsApp), le reste
+  // de la hauteur se répartit au-dessus via le centrage du mini-reçu ci-dessous.
+  const bas = estStatut ? 200 : 60;
+
+  const canvas = createCanvas(largeur, hauteur);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(obtenirFondCarteBienvenue(hauteur), 0, 0);
+
+  carteDessinerLogoMarque(ctx, 70, haut);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = CARTE_VERT_FONCE;
+  ctx.font = 'bold 26px Inter';
+  ctx.fillText(texte.accroche, largeur - 70, haut + 38);
+  ctx.textAlign = 'left';
+
+  const y0 = haut + 160 + (estStatut ? 110 : 0);
+  const titre = genererTitreCarteBienvenue(shopName, lang);
+  const maxLignesTitre = estStatut ? 4 : 3;
+  const tailleTitreIdeale = carteChoisirTaillePolice(ctx, titre, largeur - 140, maxLignesTitre, estStatut ? 96 : 84, 52);
+
+  // Mesure (sans rien dessiner) où se termine le sous-titre pour une taille de titre donnée — sert à la
+  // boucle ci-dessous, qui ne réduit le titre qu'en dernier recours.
+  function mesurerFinSousTitre(taille) {
+    ctx.font = `bold ${taille}px Fraunces`;
+    const nbLignesTitre = carteWrap(ctx, titre, largeur - 140).length;
+    let yy = y0 + nbLignesTitre * Math.round(taille * 1.04);
+    ctx.font = 'italic 52px Fraunces';
+    const nbLignesSousTitre = carteWrap(ctx, texte.sousTitre, largeur - 160).length;
+    return yy + 10 + nbLignesSousTitre * Math.round(52 * 1.12);
+  }
+
+  const initiales = deriverInitialesCarteBienvenue(shopName);
+  const angleRecu = 5 * Math.PI / 180;
+  const LARGEUR_RECU_DEFAUT = 660; // échelle 1,1
+  const LARGEUR_RECU_MIN = 540;    // échelle 0,9 : jamais en dessous (le titre rétrécit si ça ne suffit pas)
+  const MARGE_CONTENU_TICKET = 30; // le bas de "MONTANT TOTAL RÉGLÉ" reste au moins 30px au-dessus du ticket
+  const BH_DEFAUT = 290;
+
+  const bh = BH_DEFAUT;
+  const by = hauteur - bas - bh - 40;
+
+  // Le reçu est volontairement placé derrière le ticket (sa zone blanche vide passe dessous, comme dans
+  // le script de référence) : seul le contenu réel (jusqu'au bas de l'encadré total) doit rester visible,
+  // avec au moins MARGE_CONTENU_TICKET au-dessus du ticket. Si l'échelle par défaut (1,1) ne laisse pas
+  // assez de place pour ça entre le sous-titre et le ticket, elle redescend jusqu'à 0,9 ; en dernier
+  // recours seulement, le titre rétrécit pour libérer de la place (jamais le reçu sous 0,9).
+  let tailleTitre = tailleTitreIdeale;
+  let y, largeurRecu;
+  for (let tentative = 0; tentative < 25; tentative++) {
+    y = mesurerFinSousTitre(tailleTitre);
+    const disponible = by - MARGE_CONTENU_TICKET - y;
+    largeurRecu = LARGEUR_RECU_DEFAUT;
+    if (carteContenuOffsetMiniRecu(largeurRecu) > disponible) {
+      while (largeurRecu > LARGEUR_RECU_MIN && carteContenuOffsetMiniRecu(largeurRecu) > disponible) {
+        largeurRecu -= 5;
+      }
+    }
+    if (carteContenuOffsetMiniRecu(largeurRecu) <= disponible || tailleTitre <= 52) break;
+    tailleTitre -= 2;
+  }
+  // Position : un écart naturel de 48px sous le sous-titre quand il y a de la place (le reçu remonte,
+  // moins de recouvrement avec le ticket — typiquement le cas en statut) ; sinon, le plus bas possible en
+  // respectant MARGE_CONTENU_TICKET (recouvrement réduit au minimum légal — typiquement le cas en post,
+  // où l'échelle réduit déjà vers 0,9 dans la boucle ci-dessus avant d'en arriver là). Jamais au-dessus du
+  // sous-titre.
+  const receiptTopMax = (by - MARGE_CONTENU_TICKET) - carteContenuOffsetMiniRecu(largeurRecu);
+  const receiptTop = Math.max(y, Math.min(y + 48, receiptTopMax));
+
+  ctx.font = `bold ${tailleTitre}px Fraunces`;
+  ctx.fillStyle = CARTE_VERT_FONCE;
+  let yDessin = carteDessinerTexteMultiligne(ctx, titre, 70, y0, largeur - 140, Math.round(tailleTitre * 1.04));
+  ctx.font = 'italic 52px Fraunces';
+  ctx.fillStyle = CARTE_ENCRE;
+  carteDessinerTexteMultiligne(ctx, texte.sousTitre, 70, yDessin + 10, largeur - 160, Math.round(52 * 1.12));
+
+  const recuCanvas = carteDessinerMiniRecu(shopName, initiales, lang, largeurRecu);
+  // Bord droit du reçu à 40px du bord de l'image (inchangé) ; centreYRecu place son haut NON pivoté à
+  // receiptTop — la rotation se fait ensuite autour de ce centre, donc autour du même point.
+  const centreYRecu = receiptTop + recuCanvas.height / 2;
+  ctx.save();
+  ctx.translate(largeur - 40 - recuCanvas.width / 2, centreYRecu);
+  ctx.rotate(angleRecu); // sens horaire (le bord haut descend vers la droite, comme la référence)
+  ctx.shadowColor = 'rgba(0, 30, 26, 0.35)';
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetY = 18;
+  ctx.drawImage(recuCanvas, -recuCanvas.width / 2, -recuCanvas.height / 2);
+  ctx.restore();
+
+  let qrImage = null;
+  if (qrData) {
+    try {
+      const qrBuffer = await QRCode.toBuffer(qrData, { type: 'png', errorCorrectionLevel: 'M', margin: 0, width: 420, color: { dark: CARTE_VERT_FONCE, light: '#FFFFFFFF' } });
+      qrImage = await loadImage(qrBuffer);
+    } catch (e) {
+      console.error("QR de la carte de bienvenue non généré (carte envoyée sans QR) :", e.message);
+    }
+  } else {
+    console.error("[carte_bienvenue] BOT_WHATSAPP_NUMBER est vide : carte envoyée sans QR de parrainage.");
+  }
+  carteDessinerTicket(ctx, 70, by, largeur - 140, bh, qrImage, texte.etiquetteQr, texte.appelAction, obtenirFondCarteBienvenue(hauteur));
+
+  const png = canvas.toBuffer('image/png');
+  if (png.length <= 500 * 1024) return { buffer: png, mimeType: 'image/png' };
+  return { buffer: canvas.toBuffer('image/jpeg', 88), mimeType: 'image/jpeg' };
+}
+
+// Génère et envoie la carte à un destinataire donné, sans jamais toucher welcome_card_sent_at — c'est à
+// l'appelant de gérer ce garde-fou. Partagé par l'envoi réel (envoyerCarteBienvenue, ci-dessous) et par
+// la commande de test CARTE <numéro>, qui ne doit jamais marquer un vrai vendeur comme déjà servi.
+// forcerLibre : à passer uniquement quand l'appelant sait avec certitude que le destinataire vient
+// d'écrire (ex. juste après son inscription — voir envoyerCarteBienvenue depuis approuverVendeur) ;
+// jamais pour l'envoi en masse (CARTE) ni la commande de test CARTE <numéro>, qui doivent pouvoir
+// emprunter le vrai chemin modèle si la fenêtre est réellement fermée.
+async function genererEtEnvoyerCarteBienvenue(phone, destinataireUser, phoneId, forcerLibre) {
+  const lang = destinataireUser.language === 'en' ? 'en' : 'fr';
+  const qrData = BOT_WHATSAPP_NUMBER ? `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${phone}` : null;
+  const { buffer, mimeType } = await genererImageCarteBienvenue(destinataireUser.shop_name, qrData, lang, CARTE_FORMAT_DEFAUT);
+
+  const mediaRes = await uploaderMediaWhatsApp(buffer, mimeType, phoneId);
+  if (!mediaRes || !mediaRes.data || !mediaRes.data.id) {
+    console.error(`[carte_bienvenue] échec de téléversement pour ${masquerNumeroPawaPay(phone)}`);
+    return false;
+  }
+
+  const lienParrainage = qrData || `https://wa.me/${BOT_WHATSAPP_NUMBER}?text=PARRAIN%20${phone}`;
+  const succesImage = await envoyerNotificationFiable(phone, destinataireUser, {
+    cleTexte: 'welcome_card_caption',
+    remplacements: [
+      ['{boutique}', destinataireUser.shop_name || ''],
+      ['{quota}', QUOTA_DEFAUT_APPROBATION],
+      ['{lien}', lienParrainage]
+    ],
+    nomModele: TEMPLATE_CARTE_BIENVENUE,
+    parametresModele: [destinataireUser.first_name || destinataireUser.shop_name || '', lienParrainage, REFERRAL_BONUS_PARRAIN],
+    imageMediaId: mediaRes.data.id,
+    forcerLibre
+  }, phoneId);
+
+  // Second message (bonus/aide/"On est ensemble.") : seulement si l'image est partie en message libre.
+  // Hors fenêtre de 24h, envoyerNotificationFiable est passée par le modèle Meta pour l'image — on ne peut
+  // pas enchaîner un message libre derrière un modèle quand la fenêtre est fermée (non livrable), et il
+  // n'existe pas de modèle approuvé pour ce second texte. Reproduit ici le même test que
+  // envoyerNotificationFiable (TEMPLATES_ENABLED + last_inbound_at + forcerLibre) faute d'un moyen de
+  // connaître après coup quel chemin elle a emprunté.
+  if (succesImage) {
+    let dansLaFenetre = true;
+    if (TEMPLATES_ENABLED && !forcerLibre) {
+      const { data: d } = await supabase.from('users').select('last_inbound_at').eq('phone_number', phone).single();
+      dansLaFenetre = !!(d && d.last_inbound_at && (Date.now() - new Date(d.last_inbound_at).getTime()) < 23 * 60 * 60 * 1000);
+    }
+    if (dansLaFenetre) {
+      await envoyerTexte(phone, t(destinataireUser, 'welcome_card_message_vendeur').replace('{bonusParrain}', REFERRAL_BONUS_PARRAIN), phoneId);
+    }
+  }
+
+  return succesImage;
+}
+
+// Point d'entrée : génère la carte et l'envoie via envoyerNotificationFiable (message libre + image si la
+// fenêtre de 24h est ouverte, modèle Meta avec image en en-tête sinon). N'écrit welcome_card_sent_at
+// qu'après un envoi réussi, et ne renvoie jamais la carte à un compte qui l'a déjà reçue (précision #2 et #4).
+//
+// Non bloquant par construction (try/catch interne) : un échec (police manquante, Meta indisponible) ne
+// doit jamais empêcher le vendeur de recevoir son message de bienvenue et son menu habituels.
+async function envoyerCarteBienvenue(phone, user, phoneId, forcerLibre) {
+  try {
+    if (user.welcome_card_sent_at) return false;
+    const succes = await genererEtEnvoyerCarteBienvenue(phone, user, phoneId, forcerLibre);
+    if (succes) {
+      await supabase.from('users').update({ welcome_card_sent_at: new Date().toISOString() }).eq('phone_number', phone);
+    }
+    return succes;
+  } catch (err) {
+    console.error(`[carte_bienvenue] échec non bloquant pour ${masquerNumeroPawaPay(phone)} :`, err.response ? err.response.data : err.message);
+    return false;
+  }
+}
+
+// ==========================================
 // ROUTER DE CONVERSATION ET GESTION DU BOT
 // ==========================================
 
@@ -2695,6 +3425,16 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
       }
     }
 
+    if (interactiveId === 'confirm_carte_bienvenue') {
+      const { data: adminConv } = await supabase.from('conversations').select('*').eq('phone_number', phone).single();
+      if (adminConv && adminConv.step === 'CONFIRM_CARTE_BIENVENUE') {
+        const { phones } = adminConv.data;
+        await supabase.from('conversations').delete().eq('phone_number', phone);
+        const envoyees = await executerEnvoiCartesBienvenue(phones, phoneId);
+        return await envoyerTexte(phone, `${envoyees} carte(s) de bienvenue envoyée(s) sur ${phones.length} vendeur(s) ciblé(s).`, phoneId);
+      }
+    }
+
     if (interactiveId === 'confirm_recharge') {
       const { data: adminConv } = await supabase.from('conversations').select('*').eq('phone_number', phone).single();
       if (adminConv && adminConv.step === 'CONFIRM_RECHARGE') {
@@ -2730,7 +3470,8 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
         `- *RECHARGE <numéro> <quota>* : ajouter des reçus\n` +
         `- *BLOQUER <numéro>* / *DEBLOQUER <numéro>* : suspendre ou réactiver\n` +
         `- *RAPPORT* : rapport hebdomadaire\n` +
-        `- *PARRAINAGES* : vue d'ensemble du parrainage`;
+        `- *PARRAINAGES* : vue d'ensemble du parrainage\n` +
+        `- *CARTE* : envoyer la carte de bienvenue aux vendeurs qui ne l'ont pas encore reçue`;
 
       return await envoyerTexte(phone, adminMsg, phoneId);
     }
@@ -2852,6 +3593,50 @@ if (interactiveId && interactiveId.startsWith('unblock_')) {
     { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
   );
 }
+
+    // CARTE <numéro> : envoi ciblé à un seul compte, sans confirmation et sans jamais toucher
+    // welcome_card_sent_at (même si ce numéro est un vrai vendeur déjà servi ou non) — pour tester le
+    // modèle Meta sans rien abîmer en base, et pouvoir rejouer le test autant de fois que nécessaire.
+    const carteCibleMatch = text && text.match(/^CARTE\s+(\d{8,15})/i);
+    if (carteCibleMatch) {
+      const cartePhoneCible = carteCibleMatch[1];
+      const { data: carteUserCible } = await supabase.from('users').select('*').eq('phone_number', cartePhoneCible).single();
+      if (!carteUserCible) {
+        return await envoyerTexte(phone, `Aucun vendeur trouvé avec le numéro ${cartePhoneCible}.`, phoneId);
+      }
+      try {
+        const ok = await genererEtEnvoyerCarteBienvenue(cartePhoneCible, carteUserCible, phoneId);
+        return await envoyerTexte(phone, ok ? `Carte envoyée (test) à ${cartePhoneCible}.` : `Échec de l'envoi test à ${cartePhoneCible}.`, phoneId);
+      } catch (err) {
+        console.error(`[carte_bienvenue_test] échec pour ${masquerNumeroPawaPay(cartePhoneCible)} :`, err.response ? err.response.data : err.message);
+        return await envoyerTexte(phone, `Échec de l'envoi test à ${cartePhoneCible}.`, phoneId);
+      }
+    }
+
+    if (textUpper === 'CARTE') {
+      const { count, phones } = await previsualiserCarteBienvenue();
+      if (count === 0) {
+        return await envoyerTexte(phone, "Tous les vendeurs actifs ont déjà reçu leur carte de bienvenue.", phoneId);
+      }
+      await supabase.from('conversations').upsert({
+        phone_number: phone,
+        step: 'CONFIRM_CARTE_BIENVENUE',
+        data: { phones }
+      });
+      return await axios.post(
+        `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+        {
+          messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+          type: 'interactive',
+          interactive: {
+            type: 'button',
+            body: { text: `*Carte de bienvenue*\n${count} vendeur(s) vont la recevoir (envoi un par un, ça peut prendre un moment).` },
+            action: { buttons: [{ type: 'reply', reply: { id: 'confirm_carte_bienvenue', title: `Envoyer aux ${count}` } }] }
+          }
+        },
+        { headers: { Authorization: `Bearer ${META_ACCESS_TOKEN}`, 'Content-Type': 'application/json' } }
+      );
+    }
 
     if (textUpper === 'ATTENTE') {
       return await envoyerListeAttente(phone, phoneId);
